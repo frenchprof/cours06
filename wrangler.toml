@@ -1,0 +1,32 @@
+# Cloudflare Worker for Oral FLE. See README.md for deployment.
+name = "oral-fle"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "oral-fle"
+# Replace with the id printed by: npx wrangler d1 create oral-fle
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[vars]
+# Models: defaults are the most capable model. For lower cost, set CHAT_MODEL = "claude-haiku-5-5".
+CHAT_MODEL = "claude-opus-5-5"
+CHAT_EFFORT = "low"
+EVAL_MODEL = "claude-opus-5-5"
+EVAL_EFFORT = "medium"
+# Spending guards (per UTC day, whole site)
+MAX_SESSIONS_PER_DAY = "400"
+MAX_AI_CALLS_PER_DAY = "6000"
+# Set to "1" to run without calling Claude (canned replies) — for rehearsals.
+MOCK_AI = "0"
+
+# Secrets (never put them in this file):
+#   npx wrangler secret put ANTHROPIC_API_KEY
+#   npx wrangler secret put TEACHER_PASSWORD

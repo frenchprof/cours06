@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oral FLE — Pratique de l'oral</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎙</text></svg>">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">Oral FLE</span>
+    <span class="muted" id="topActivity"></span>
+  </header>
+
+  <main class="wrap">
+    <!-- 1. Join -->
+    <section id="join" class="card stack">
+      <h1>Pratique de l'oral en français</h1>
+      <p class="muted">Vous allez parler à voix haute avec un partenaire IA. <span lang="en">You will speak out loud with an AI conversation partner.</span></p>
+      <div>
+        <label for="code">Code de l'activité <span class="hint">(donné par votre enseignant·e)</span></label>
+        <input id="code" type="text" autocomplete="off" autocapitalize="characters" maxlength="12" placeholder="ex. K7QM3P">
+      </div>
+      <div>
+        <label for="name">Nom et prénom</label>
+        <input id="name" type="text" autocomplete="name" maxlength="100">
+      </div>
+      <div>
+        <label for="sid">Matricule <span class="hint">(facultatif, si votre enseignant·e le demande)</span></label>
+        <input id="sid" type="text" autocomplete="off" maxlength="60">
+      </div>
+      <div id="joinError" class="notice bad hidden" role="alert"></div>
+      <div class="row"><button id="joinBtn" class="primary">Continuer</button></div>
+    </section>
+
+    <!-- 2. Briefing and checks -->
+    <section id="brief" class="hidden">
+      <div class="card stack">
+        <div class="row"><span class="pill" id="bLevel"></span><span class="muted" id="bFormat"></span></div>
+        <h1 id="bTitle"></h1>
+        <div>
+          <h3>Consigne</h3>
+          <p id="bInstr"></p>
+          <details id="bInstrEnWrap"><summary>In English</summary><p id="bInstrEn" lang="en"></p></details>
+        </div>
+        <div id="bRolesWrap">
+          <p><strong>Ton/votre rôle :</strong> <span id="bStudentRole"></span><br>
+          <strong>L'IA joue :</strong> <span id="bAiRole"></span></p>
+        </div>
+        <div id="bGoalsWrap"><h3>Objectifs</h3><ul class="tight" id="bGoals"></ul></div>
+        <p class="muted" id="bLimits"></p>
+        <details><summary>Grille d'évaluation</summary><ul class="tight" id="bRubric"></ul></details>
+      </div>
+
+      <div class="card stack">
+        <h2>Vérification du micro et du son</h2>
+        <div id="browserWarn" class="notice bad hidden"></div>
+        <div class="row">
+          <button id="testSpeaker">🔊 Tester le son</button>
+          <button id="testMic">🎙 Tester le micro</button>
+        </div>
+        <p class="live" id="micTestOut" aria-live="polite"></p>
+        <div>
+          <label for="voiceSel">Voix française <span class="hint">(si plusieurs sont disponibles)</span></label>
+          <select id="voiceSel"></select>
+        </div>
+      </div>
+
+      <div class="card stack">
+        <h2>Avant de commencer</h2>
+        <ul class="tight muted">
+          <li>Installez-vous dans un endroit calme, avec des écouteurs si possible.</li>
+          <li>Appuyez sur le micro pour parler, puis appuyez de nouveau pour envoyer. Vous pouvez aussi utiliser la touche <span class="kbd">Espace</span>.</li>
+          <li>Ce que vous dites est transcrit par la reconnaissance vocale de votre navigateur (Google pour Chrome/Edge, Apple pour Safari), puis envoyé à l'IA (Anthropic). Votre enseignant·e verra la transcription<span id="bAudioNote"></span> et l'évaluation proposée par l'IA. C'est votre enseignant·e qui décide de la note.</li>
+        </ul>
+        <label class="check"><input type="checkbox" id="consent"> J'ai compris et je veux commencer.</label>
+        <div id="startError" class="notice bad hidden" role="alert"></div>
+        <div class="row"><button id="startBtn" class="primary" disabled>Commencer la conversation</button></div>
+      </div>
+    </section>
+
+    <!-- 3. Conversation -->
+    <section id="convo" class="hidden">
+      <div class="card">
+        <div class="convo-head">
+          <div><strong id="cTitle"></strong><br><small id="cRole"></small></div>
+          <div class="meter"><span id="cTimer">0:00</span> · <span id="cTurns"></span></div>
+        </div>
+        <div class="transcript" id="transcript" aria-live="polite"></div>
+        <div class="controls">
+        <div class="status" id="status" role="status"></div>
+        <div class="live" id="interim"></div>
+        <div class="micwrap">
+          <button class="mic" id="micBtn" aria-label="Parler">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a.75.75 0 0 1 1.5 0A7.5 7.5 0 0 1 12.75 19v2.25a.75.75 0 0 1-1.5 0V19A7.5 7.5 0 0 1 4.5 11.5a.75.75 0 0 1 1.5 0 6 6 0 0 0 12 0Z"/></svg>
+          </button>
+          <div class="row" id="recActions" style="justify-content:center">
+            <button id="cancelBtn" class="small hidden">Annuler et recommencer</button>
+          </div>
+        </div>
+        <div id="typeWrap" class="row hidden" style="margin:8px 0">
+          <input id="typeInput" type="text" class="grow" placeholder="Écrivez votre réponse…" maxlength="1500">
+          <button id="typeSend" class="primary">Envoyer</button>
+        </div>
+        <div id="convoError" class="notice bad hidden" role="alert"></div>
+        <div class="toolbar">
+          <button id="repeatBtn" class="small">🔁 Répéter</button>
+          <button id="slowerBtn" class="small">🐢 Plus lentement</button>
+          <button id="translateBtn" class="small hidden">🇬🇧 Translate</button>
+          <button id="hintBtn" class="small hidden">💡 Help me answer</button>
+          <button id="endBtn" class="small danger">Terminer</button>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. End -->
+    <section id="done" class="hidden">
+      <div class="card stack">
+        <h1>Conversation terminée — merci !</h1>
+        <p id="doneMsg"><span class="spinner"></span> Analyse de votre conversation en cours…</p>
+        <div id="feedback" class="stack"></div>
+        <div class="row">
+          <button id="downloadBtn">Télécharger la transcription</button>
+          <button id="againBtn">Recommencer une conversation</button>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/student.js"></script>
+</body>
+</html>

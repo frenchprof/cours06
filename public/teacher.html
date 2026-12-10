@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Oral FLE — Espace enseignant</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">Oral FLE · Espace enseignant</span>
+    <span class="row"><span class="muted" id="modeBadge"></span><button id="logoutBtn" class="small hidden">Se déconnecter</button></span>
+  </header>
+
+  <main class="wrap wide">
+    <section id="login" class="card stack" style="max-width:420px;margin:40px auto">
+      <h1>Connexion</h1>
+      <div><label for="pw">Mot de passe enseignant</label><input id="pw" type="password" autocomplete="current-password"></div>
+      <div id="loginError" class="notice bad hidden" role="alert"></div>
+      <button id="loginBtn" class="primary">Se connecter</button>
+    </section>
+
+    <section id="app" class="hidden">
+      <div class="layout">
+        <aside class="card">
+          <h2>Activités</h2>
+          <div class="list" id="actList"></div>
+          <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
+          <label for="presetSel">Nouvelle activité à partir de</label>
+          <select id="presetSel"></select>
+          <button id="newBtn" class="primary" style="margin-top:8px;width:100%">+ Créer</button>
+        </aside>
+
+        <div id="main">
+          <div class="card" id="empty"><p>Choisissez une activité ou créez-en une nouvelle à gauche.</p></div>
+
+          <div id="actView" class="hidden">
+            <div class="card">
+              <div class="row">
+                <div class="grow">
+                  <h1 id="avTitle"></h1>
+                  <div class="row"><span>Code : <span class="code" id="avCode"></span></span><span class="pill" id="avState"></span></div>
+                </div>
+                <div class="stack" style="min-width:260px">
+                  <label for="avLink">Lien pour les étudiants</label>
+                  <div class="row"><input id="avLink" type="text" readonly class="grow"><button id="copyLink" class="small">Copier</button></div>
+                </div>
+              </div>
+              <div class="tabs" role="tablist">
+                <button data-tab="sessions" class="sel">Conversations</button>
+                <button data-tab="edit">Paramètres</button>
+              </div>
+
+              <div id="tab-sessions">
+                <div class="row" style="margin-bottom:10px">
+                  <button id="refreshSessions" class="small">Actualiser</button>
+                  <a id="exportCsv" class="btn small" href="#">Exporter (CSV)</a>
+                  <span class="muted" id="sessCount"></span>
+                </div>
+                <table id="sessTable"></table>
+              </div>
+
+              <div id="tab-edit" class="hidden stack">
+                <div class="grid2">
+                  <div><label for="f-title">Titre</label><input id="f-title" type="text"></div>
+                  <div class="grid2">
+                    <div><label for="f-level">Niveau (CECRL)</label><select id="f-level"></select></div>
+                    <div><label for="f-format">Format</label><select id="f-format"></select></div>
+                  </div>
+                </div>
+                <div class="grid2">
+                  <div><label for="f-aiRole">Rôle de l'IA</label><textarea id="f-aiRole"></textarea></div>
+                  <div><label for="f-studentRole">Rôle de l'étudiant</label><textarea id="f-studentRole"></textarea></div>
+                </div>
+                <div><label for="f-scenario">Situation / sujet <span class="hint">— ce que l'IA doit savoir (contexte, sujet du débat, structure de l'examen…)</span></label><textarea id="f-scenario" style="min-height:110px"></textarea></div>
+                <div class="grid2">
+                  <div><label for="f-studentInstructions">Consigne pour l'étudiant (français)</label><textarea id="f-studentInstructions"></textarea></div>
+                  <div><label for="f-studentInstructionsEn">Consigne en anglais <span class="hint">(facultatif)</span></label><textarea id="f-studentInstructionsEn"></textarea></div>
+                </div>
+                <div class="grid2">
+                  <div><label for="f-goals">Objectifs / structures visées <span class="hint">(un par ligne)</span></label><textarea id="f-goals"></textarea></div>
+                  <div><label for="f-aiBehavior">Consignes supplémentaires pour l'IA <span class="hint">(facultatif)</span></label><textarea id="f-aiBehavior" placeholder="ex. Insiste sur le passé composé. Fais une erreur de commande pour que l'étudiant réagisse."></textarea></div>
+                </div>
+                <div><label for="f-openingLine">Première phrase de l'IA <span class="hint">(vide = l'IA l'invente)</span></label><input id="f-openingLine" type="text"></div>
+
+                <div class="grid3">
+                  <div><label for="f-correction">Corrections pendant l'échange</label>
+                    <select id="f-correction">
+                      <option value="none">Aucune</option>
+                      <option value="recast">Reformulation implicite</option>
+                      <option value="explicit">Correction explicite (une à la fois)</option>
+                    </select></div>
+                  <div><label for="f-speechRate">Débit de la voix de l'IA : <span id="rateOut"></span></label>
+                    <input id="f-speechRate" type="range" min="0.5" max="1.3" step="0.05" style="width:100%">
+                    <button id="testVoice" class="small">🔊 Écouter</button></div>
+                  <div><label for="f-showAiText">Texte des répliques de l'IA</label>
+                    <select id="f-showAiText">
+                      <option value="always">Toujours affiché</option>
+                      <option value="on_request">Affiché sur demande</option>
+                      <option value="never">Jamais (compréhension orale pure)</option>
+                    </select></div>
+                </div>
+                <div class="grid3">
+                  <div><label for="f-minTurns">Échanges minimum</label><input id="f-minTurns" type="number" min="0" max="40"></div>
+                  <div><label for="f-maxTurns">Échanges maximum</label><input id="f-maxTurns" type="number" min="2" max="40"></div>
+                  <div><label for="f-timeLimitMin">Durée maximale (min)</label><input id="f-timeLimitMin" type="number" min="1" max="60"></div>
+                </div>
+                <div class="grid2">
+                  <div class="stack">
+                    <label class="check"><input type="checkbox" id="f-allowEnglishHelp"> Autoriser l'aide en anglais (traduction de la réplique, piste de réponse) — chaque demande est notée dans la transcription</label>
+                    <label class="check"><input type="checkbox" id="f-allowTyping"> Autoriser la réponse au clavier (pour les navigateurs sans reconnaissance vocale)</label>
+                  </div>
+                  <div class="stack">
+                    <label class="check"><input type="checkbox" id="f-recordAudio"> Enregistrer l'audio des réponses pour l'écouter ici (évaluer la prononciation)</label>
+                    <label class="check"><input type="checkbox" id="f-pronunciation"> Indications de l'IA sur la prononciation (prudentes, à vérifier à l'écoute)</label>
+                  </div>
+                </div>
+                <div><label for="f-feedbackToStudent">Ce que l'étudiant voit à la fin</label>
+                  <select id="f-feedbackToStudent">
+                    <option value="none">Rien (seulement « conversation enregistrée »)</option>
+                    <option value="comments">Commentaires et corrections, sans note</option>
+                    <option value="full">Commentaires, corrections et note proposée par l'IA</option>
+                  </select></div>
+
+                <div>
+                  <h2>Grille d'évaluation</h2>
+                  <p class="muted">L'IA propose une note par critère à partir de la transcription ; vous la validez ou la modifiez.</p>
+                  <div class="rubric-row muted"><small>Critère</small><small>Descripteur</small><small>Points</small><span></span></div>
+                  <div id="rubricRows"></div>
+                  <div class="row"><button id="addCrit" class="small">+ Critère</button><span class="muted" id="rubricTotal"></span></div>
+                </div>
+
+                <div id="saveMsg" class="notice hidden" role="status"></div>
+                <div class="row">
+                  <button id="saveBtn" class="primary">Enregistrer</button>
+                  <button id="toggleActive">Fermer l'activité</button>
+                  <button id="tryBtn">Essayer comme étudiant ↗</button>
+                  <span class="grow"></span>
+                  <button id="deleteAct" class="danger small">Supprimer l'activité et ses conversations</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="sessView" class="hidden">
+            <div class="card">
+              <div class="row"><button id="backBtn" class="small">← Retour</button><h2 class="grow" id="svTitle" style="margin:0"></h2></div>
+              <p class="muted" id="svMeta"></p>
+            </div>
+            <div class="grid2">
+              <div class="card">
+                <h2>Transcription</h2>
+                <p class="muted"><small>Les passages <span class="lowconf">soulignés</span> ont été reconnus avec une confiance faible (prononciation ou bruit à vérifier).</small></p>
+                <div id="svTranscript" class="stack"></div>
+              </div>
+              <div>
+                <div class="card">
+                  <h2>Notation</h2>
+                  <div id="svEvalMeta" class="muted"></div>
+                  <table id="svGrid"></table>
+                  <div class="grid2" style="margin-top:10px">
+                    <div><label for="svFinal">Note finale</label><input id="svFinal" type="number" step="0.5" min="0"></div>
+                    <div><label>&nbsp;</label><button id="svUseSum" class="small">= somme des critères</button></div>
+                  </div>
+                  <div style="margin-top:10px"><label for="svComment">Commentaire de l'enseignant</label><textarea id="svComment"></textarea></div>
+                  <div id="svSaveMsg" class="notice hidden" role="status"></div>
+                  <div class="row" style="margin-top:10px">
+                    <button id="svSave" class="primary">Enregistrer la note</button>
+                    <button id="svReeval" class="small">Relancer l'évaluation IA</button>
+                    <span class="grow"></span>
+                    <button id="svDelete" class="small danger">Supprimer</button>
+                  </div>
+                </div>
+                <div class="card" id="svDetails"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/teacher.js"></script>
+</body>
+</html>

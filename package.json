@@ -1,0 +1,22 @@
+{
+  "name": "oral-fle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Oral French conversation practice with an AI partner, graded against the teacher's rubric",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:mock": "wrangler dev --var MOCK_AI:1",
+    "db:init": "wrangler d1 execute oral-fle --local --file=schema.sql",
+    "db:init:remote": "wrangler d1 execute oral-fle --remote --file=schema.sql",
+    "deploy": "wrangler deploy",
+    "test": "node test/e2e.mjs",
+    "test:live": "node test/live.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.0"
+  }
+}
