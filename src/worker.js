@@ -20,6 +20,8 @@ const LOCK_MS = 90_000;             // a turn in progress blocks other turns for
 const END_MARK = /\s*\[FIN\]\s*/gi;
 const EXPR_TAG = /^\s*\[(neutral|smile|surprised|skeptical|sceptical|concerned)\]\s*/i;
 const ANY_TAG = /\[(neutral|smile|surprised|skeptical|sceptical|concerned)\]\s*/gi;
+// Fixed lines the student page may play to test the sound before the conversation starts.
+const SOUND_CHECK_LINES = ["Bonjour ! Voici ma voix.", "Bonjour ! Si vous m'entendez bien, tout fonctionne."];
 const FALLBACK_LINE = "Pardon, vous pouvez m'en dire un peu plus ?";
 
 // ---------------------------------------------------------------- helpers
@@ -707,7 +709,7 @@ async function route(req, env, ctx) {
     if (!a || a.data.voiceEngine !== "elevenlabs") return err(403, "Realistic voices are not enabled for this activity.");
     const text = str(b.text, 1200);
     // Only the partner's own lines can be spoken, so this is not a free text-to-speech service.
-    if (!s.transcript.some((x) => x.role === "ai" && x.text === text)) return err(400, "Unknown line.");
+    if (!SOUND_CHECK_LINES.includes(text) && !s.transcript.some((x) => x.role === "ai" && x.text === text)) return err(400, "Unknown line.");
     if ((await hit(env, `tts:${s.id}`, (Math.min(a.data.maxTurns, HARD_MAX_TURNS) + 2) * 4, 86400)) === null) {
       return err(429, "Voice limit reached for this conversation.", "tts_cap");
     }
