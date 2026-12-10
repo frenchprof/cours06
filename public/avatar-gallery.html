@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avatar gallery · Oral FLE</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .gal { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; }
+  .gal-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); }
+  .stage { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: #ddd; }
+  .gal-meta { padding: 10px 12px 12px; display: grid; gap: 8px; }
+  .gal-meta h2 { font-size: 1rem; margin: 0; }
+  .gal-meta p { margin: 0; font-size: .85rem; color: var(--muted); }
+  .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+  .seg button { min-height: 32px; padding: 4px 8px; font-size: .8rem; font-weight: 600; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .mouth { display: flex; align-items: center; gap: 8px; font-size: .85rem; }
+  .mouth input { flex: 1; }
+  .global { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
+  .strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 20px; }
+  .strip .stage { aspect-ratio: 1 / 1; border-radius: 10px; }
+  .strip figcaption { text-align: center; font-size: .8rem; color: var(--muted); }
+  .strip figure { margin: 0; }
+  .sizes { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 20px; }
+  .sizes .stage { border-radius: 10px; }
+  @media (max-width: 600px) { .strip { grid-template-columns: repeat(3, 1fr); } .gal { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="top"><span class="brand">Oral FLE · Avatar &amp; scene gallery (visual QA)</span></header>
+<main class="wrap wide">
+  <div class="global" role="group" aria-label="Apply to all avatars">
+    <strong>All:</strong>
+    <div class="seg" id="allStates"></div>
+    <div class="seg" id="allExpr"></div>
+    <label class="check" style="margin:0"><input type="checkbox" id="allTalk"> Simulate speech</label>
+  </div>
+
+  <h2>Mouth shapes</h2>
+  <div class="strip" id="strip"></div>
+
+  <h2>Expressions and states</h2>
+  <div class="strip" id="expr"></div>
+
+  <h2>Personas and scenes</h2>
+  <div class="gal" id="gal"></div>
+
+  <h2 style="margin-top:24px">Aspect ratios</h2>
+  <div class="sizes" id="sizes"></div>
+</main>
+
+<script type="module">
+import { createAvatar, describePersona } from "./avatar.js";
+import { SCENES, renderScene } from "./scenes.js";
+
+const PERSONAS = [
+  { scene: "boulangerie", persona: { name: "Martine", gender: "female", age: 58, role: "boulangère", relationship: "shopkeeper", seniority: "senior", appearance: { skin: 2, hair: "bun", hairColor: "grey", outfit: "auto" } } },
+  { scene: "cafe", persona: { name: "Karim", gender: "male", age: 28, role: "serveur", relationship: "service", seniority: "junior", appearance: { skin: 4, hair: "curly", hairColor: "black", facialHair: "stubble", outfit: "auto" } } },
+  { scene: "marche", persona: { name: "Gérard", gender: "male", age: 63, role: "maraîcher", relationship: "shopkeeper", seniority: "senior", appearance: { skin: 2, hair: "short", hairColor: "grey", facialHair: "moustache", outfit: "auto" } } },
+  { scene: "epicerie", persona: { name: "Moussa", gender: "male", age: 45, role: "épicier", relationship: "shopkeeper", variety: "senegal", appearance: { skin: 6, hair: "coily", hairColor: "black", facialHair: "beard", outfit: "auto" } } },
+  { scene: "pharmacie", persona: { name: "Aïcha", gender: "female", age: 34, role: "pharmacienne", relationship: "health", variety: "maroc", appearance: { skin: 3, hair: "headscarf", glasses: true, outfit: "auto" } } },
+  { scene: "cabinet_medical", persona: { name: "Dr Bernard", gender: "male", age: 61, role: "médecin généraliste", relationship: "health", appearance: { skin: 1, hair: "bald", hairColor: "grey", glasses: true, outfit: "auto" } } },
+  { scene: "gare", persona: { name: "Nathalie", gender: "female", age: 41, role: "agente SNCF au guichet", relationship: "service", appearance: { skin: 3, hair: "medium", hairColor: "auburn", outfit: "auto" } } },
+  { scene: "hotel", persona: { name: "Fatou", gender: "female", age: 29, role: "réceptionniste", relationship: "service", variety: "cote_ivoire", appearance: { skin: 6, hair: "braids", hairColor: "black", outfit: "auto" } } },
+  { scene: "rue", persona: { name: "Marc", gender: "male", age: 33, role: "passant", relationship: "stranger", variety: "quebec", appearance: { skin: 5, hair: "coily", hairColor: "black", outfit: "auto" } } },
+  { scene: "palier", persona: { name: "Chloé", gender: "female", age: 21, role: "étudiante, voisine", relationship: "neighbour", seniority: "student", appearance: { skin: 1, hair: "curly", hairColor: "blonde", outfit: "auto" } } },
+  { scene: "cuisine", persona: { name: "Jean-Marc", gender: "male", age: 74, role: "grand-père", relationship: "family", seniority: "retired", appearance: { skin: 2, hair: "short", hairColor: "white", glasses: true, outfit: "auto" } } },
+  { scene: "salon", persona: { name: "Yasmina", gender: "female", age: 68, role: "grand-mère", relationship: "family", seniority: "retired", appearance: { skin: 4, hair: "short", hairColor: "white", outfit: "auto" } } },
+  { scene: "bureau", persona: { name: "Thomas", gender: "male", age: 50, role: "recruteur", relationship: "interviewer", seniority: "senior", appearance: { skin: 5, hair: "short", hairColor: "black", glasses: true, outfit: "auto" } } },
+  { scene: "salle_examen", persona: { name: "Mme Diallo", gender: "female", age: 52, role: "examinatrice DELF", relationship: "examiner", appearance: { skin: 5, hair: "coily", hairColor: "black", glasses: true, outfit: "auto" } } },
+  { scene: "plateau_debat", persona: { name: "Julien", gender: "male", age: 36, role: "journaliste", relationship: "debater", appearance: { skin: 3, hair: "medium", hairColor: "brown", facialHair: "beard", outfit: "auto" } } },
+  { scene: "visio", persona: { name: "Inès", gender: "female", age: 26, role: "collègue", relationship: "colleague", appearance: { skin: 3, hair: "long", hairColor: "black", outfit: "auto" } } },
+];
+
+const STATES = ["idle", "listening", "thinking", "speaking"];
+const EXPR = ["neutral", "smile", "surprised", "skeptical", "concerned"];
+const qs = new URLSearchParams(location.search);
+const all = [];
+
+function seg(parent, values, onPick, current) {
+  const btns = values.map((v) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = v; b.setAttribute("aria-pressed", String(v === current));
+    b.addEventListener("click", () => { btns.forEach((x) => x.setAttribute("aria-pressed", String(x === b))); onPick(v); });
+    parent.appendChild(b);
+    return b;
+  });
+  return btns;
+}
+
+// A fake syllable rhythm, like the browser-TTS lip-sync driver will produce.
+function talker(av) {
+  let t0 = performance.now(), on = false, raf = 0;
+  const loop = (t) => {
+    if (!on) return;
+    const s = (t - t0) / 1000;
+    const syl = Math.max(0, Math.sin(s * Math.PI * 2 * 4.2)) * (0.55 + 0.45 * Math.sin(s * 1.7) ** 2);
+    const pause = Math.sin(s * 0.9) > 0.85 ? 0 : 1;
+    av.setMouth(syl * pause);
+    raf = requestAnimationFrame(loop);
+  };
+  return {
+    start() { if (on) return; on = true; av.setState("speaking"); raf = requestAnimationFrame(loop); },
+    stop() { on = false; cancelAnimationFrame(raf); av.setMouth(0); },
+    get on() { return on; },
+  };
+}
+
+const gal = document.getElementById("gal");
+PERSONAS.forEach(({ scene, persona }, i) => {
+  const card = document.createElement("article");
+  card.className = "gal-card";
+  const stage = document.createElement("div");
+  stage.className = "stage";
+  card.appendChild(stage);
+  renderScene(stage, scene);
+  const av = createAvatar(stage, persona);
+  const tk = talker(av);
+  const meta = document.createElement("div");
+  meta.className = "gal-meta";
+  const h = document.createElement("h2");
+  h.textContent = `${persona.name} · ${persona.role} — ${SCENES[scene].label}`;
+  const p = document.createElement("p");
+  p.textContent = describePersona(persona);
+  const s1 = document.createElement("div"); s1.className = "seg"; s1.setAttribute("aria-label", "State");
+  const s2 = document.createElement("div"); s2.className = "seg"; s2.setAttribute("aria-label", "Expression");
+  const st = seg(s1, STATES, (v) => { tk.stop(); av.setState(v); if (v === "speaking") tk.start(); }, "idle");
+  const ex = seg(s2, EXPR, (v) => av.setExpression(v), "neutral");
+  const m = document.createElement("label"); m.className = "mouth";
+  m.textContent = "Mouth";
+  const range = document.createElement("input");
+  range.type = "range"; range.min = "0"; range.max = "1"; range.step = "0.01"; range.value = "0";
+  range.setAttribute("aria-label", `Mouth opening for ${persona.name}`);
+  range.addEventListener("input", () => { tk.stop(); av.setState("speaking"); av.setMouth(Number(range.value)); });
+  m.appendChild(range);
+  meta.append(h, p, s1, s2, m);
+  card.appendChild(meta);
+  gal.appendChild(card);
+  all.push({ av, tk, st, ex });
+});
+
+seg(document.getElementById("allStates"), STATES, (v) => all.forEach(({ av, tk, st }) => { tk.stop(); av.setState(v); if (v === "speaking") tk.start(); st.forEach((b) => b.setAttribute("aria-pressed", String(b.textContent === v))); }));
+seg(document.getElementById("allExpr"), EXPR, (v) => all.forEach(({ av, ex }) => { av.setExpression(v); ex.forEach((b) => b.setAttribute("aria-pressed", String(b.textContent === v))); }));
+document.getElementById("allTalk").addEventListener("change", (e) => all.forEach(({ tk, av }) => (e.target.checked ? tk.start() : (tk.stop(), av.setState("idle")))));
+
+// mouth strip: one persona at fixed mouth values (second arg forces roundness)
+const strip = document.getElementById("strip");
+[[0, 0, "closed"], [0.3, 0, "half"], [0.6, 0.1, "open"], [1, 0, "wide open"], [0.55, 1, "rounded (o/u)"], [0.85, 0.85, "open rounded"]].forEach(([o, rnd, label]) => {
+  const fig = document.createElement("figure");
+  const stage = document.createElement("div"); stage.className = "stage";
+  renderScene(stage, "cafe", null);
+  const av = createAvatar(stage, PERSONAS[1].persona);
+  av.setState("speaking");
+  const hold = () => { av.setMouth(o, rnd); requestAnimationFrame(hold); };
+  hold();
+  const cap = document.createElement("figcaption"); cap.textContent = label;
+  fig.append(stage, cap);
+  strip.appendChild(fig);
+});
+
+// expressions + states on a few personas
+const exprStrip = document.getElementById("expr");
+[["neutral", "idle", 4], ["smile", "idle", 7], ["surprised", "idle", 2], ["skeptical", "idle", 14], ["concerned", "idle", 11], ["neutral", "thinking", 13]].forEach(([e, s, idx]) => {
+  const fig = document.createElement("figure");
+  const stage = document.createElement("div"); stage.className = "stage";
+  renderScene(stage, PERSONAS[idx].scene, null);
+  const av = createAvatar(stage, PERSONAS[idx].persona);
+  av.setExpression(e); av.setState(s);
+  const cap = document.createElement("figcaption"); cap.textContent = s === "idle" ? e : s;
+  fig.append(stage, cap);
+  exprStrip.appendChild(fig);
+});
+
+// aspect ratios
+const sizes = document.getElementById("sizes");
+[[200, 340], [300, 300], [480, 270], [560, 180]].forEach(([w, h], i) => {
+  const stage = document.createElement("div"); stage.className = "stage";
+  stage.style.width = `${w}px`; stage.style.height = `${h}px`; stage.style.aspectRatio = "auto";
+  const c = PERSONAS[[0, 4, 7, 12][i]];
+  renderScene(stage, c.scene);
+  createAvatar(stage, c.persona).setExpression("smile");
+  sizes.appendChild(stage);
+});
+
+// URL presets for automated screenshots: ?state=speaking&expr=smile&mouth=0.6
+const qState = qs.get("state"), qExpr = qs.get("expr"), qMouth = qs.get("mouth");
+if (qExpr) all.forEach(({ av }) => av.setExpression(qExpr));
+if (qState) all.forEach(({ av }) => av.setState(qState));
+if (qMouth != null) all.forEach(({ av }) => { av.setState("speaking"); const hold = () => { av.setMouth(Number(qMouth)); requestAnimationFrame(hold); }; hold(); });
+if (qs.get("mixed") != null) {
+  all.forEach(({ av, tk }, i) => {
+    av.setExpression(EXPR[i % EXPR.length]);
+    const s = STATES[i % STATES.length];
+    if (s === "speaking") { av.setState(s); const v = [0.2, 0.55, 0.9, 0.4][i % 4]; const hold = () => { av.setMouth(v, i % 8 === 3 ? 1 : 0); requestAnimationFrame(hold); }; hold(); } else av.setState(s);
+  });
+}
+</script>
+</body>
+</html>

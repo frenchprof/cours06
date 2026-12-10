@@ -1,4 +1,7 @@
-import { support, browserInfo, Speaker, Listener, unlockAudio, frenchVoices, getMic } from "/speech.js";
+import { support, browserInfo, Listener, frenchVoices, getMic, releaseMic, onVoicesChanged, canRecordWhileListening } from "/speech.js";
+import { createAvatar, describePersona } from "/avatar.js";
+import { renderScene, SCENES } from "/scenes.js";
+import { VoiceOut } from "/voice.js";
 
 const $ = (id) => document.getElementById(id);
 const show = (id) => {
@@ -12,7 +15,7 @@ function el(tag, attrs = {}, ...kids) {
     else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v);
   }
-  for (const k of kids) if (k !== null && k !== undefined) e.append(k);
+  for (const k of kids) if (k !== null && k !== undefined && k !== false) e.append(k);
   return e;
 }
 function setError(id, msg) {
@@ -20,19 +23,27 @@ function setError(id, msg) {
   box.textContent = msg || "";
   box.classList.toggle("hidden", !msg);
 }
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
 async function api(path, opts = {}) {
   let res;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 60_000);
   try {
     res = await fetch(path, {
       ...opts,
+      signal: ctrl.signal,
       headers: { "content-type": "application/json", ...(opts.headers || {}) },
     });
-  } catch {
-    throw Object.assign(new Error("Pas de connexion Internet. Vérifiez votre réseau et réessayez."), { code: "offline" });
+  } catch (e) {
+    throw Object.assign(new Error(e?.name === "AbortError"
+      ? "The server is taking too long to answer."
+      : "No internet connection. Check your network and try again."), { code: "offline", retryable: true });
+  } finally {
+    clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || `Erreur ${res.status}`), { code: data.code, status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { code: data.code, status: res.status, turn: data.turn, retryable: data.retryable });
   return data;
 }
 
@@ -44,37 +55,74 @@ const st = {
   transcript: [],   // {role: 'ai'|'student'|'help', text}
   turns: 0,
   startMs: 0,
-  busy: false,
+  busy: false,      // waiting for the server (turn or help)
+  starting: false,  // the microphone is starting
   ended: false,
   pending: null,    // last student turn that failed to send
   listening: false,
   timer: null,
   forceText: false, // show AI text because no French voice is available
+  events: [],       // repeat / slower presses since the last turn
+  micTested: false,
+  inflight: null,   // promise of the turn being sent
 };
-const speaker = new Speaker();
+
+// Stage (scene + avatar + voice)
+const stage = { scene: null, avatar: null, voice: null, live: null, briefScene: null, briefAvatar: null };
+let voiceName = localStorage.getItem("oralfle.voice") || "";
+
 const listener = new Listener({
   onInterim: (t) => { $("interim").textContent = t || "…"; },
-  onError: (code) => {
-    st.listening = false;
-    updateMic();
-    const msg = {
-      "not-allowed": "Le micro est bloqué. Autorisez l'accès au micro dans votre navigateur (icône à gauche de l'adresse), puis réessayez.",
-      "service-not-allowed": "La reconnaissance vocale est désactivée sur cet appareil. Sur iPhone/iPad : Réglages › Général › Clavier › activer la Dictée, et Réglages › Siri.",
-      "audio-capture": "Aucun micro détecté. Branchez un micro ou des écouteurs avec micro.",
-      "network": "La reconnaissance vocale a besoin d'Internet. Vérifiez votre connexion.",
-      "language-not-supported": "Le français n'est pas disponible pour la reconnaissance vocale sur ce navigateur.",
-    }[code] || "Problème avec la reconnaissance vocale. Réessayez.";
-    if ($("convo").classList.contains("hidden")) $("micTestOut").textContent = msg;
-    else setError("convoError", msg);
-  },
+  onError: (code, partial) => onListenError(code, partial),
 });
+
+const MIC_MSG = {
+  "not-allowed": "The microphone is blocked. Allow microphone access in your browser (the icon left of the address bar), then try again.",
+  "service-not-allowed": "Speech recognition is turned off on this device. On iPhone/iPad: Settings › General › Keyboard › turn on Dictation, and check Settings › Siri.",
+  "audio-capture": "No microphone found, or another app is using it. Plug in a headset with a microphone, or close other apps that use the mic.",
+  "network": "Speech recognition needs the internet and your browser's speech service. Check your connection; if you use Brave or another privacy browser, switch to Chrome, Edge or Safari.",
+  "language-not-supported": "French speech recognition is not available in this browser. Use Chrome, Edge or Safari.",
+  "start-failed": "Speech recognition could not start. Reload the page and try again.",
+  "time-limit": "You have been speaking for a long time, so your answer was sent.",
+};
+
+function onListenError(code, partial) {
+  const onBrief = !$("brief").classList.contains("hidden");
+  if (onBrief) {
+    clearTimeout(micTest); micTest = null;
+    $("testMic").textContent = "🎙 Test microphone";
+    $("micTestOut").textContent = MIC_MSG[code] || "There was a problem with speech recognition. Try again.";
+    return;
+  }
+  st.listening = false;
+  stage.avatar?.setState("idle");
+  if (code === "time-limit") {
+    listener.stop().then((r) => {
+      if (r?.text) sendTurn({ text: r.text, confidence: r.confidence, alternatives: r.alternatives, audio: r.audio, typed: false, turnId: uuid() });
+    });
+    return;
+  }
+  updateMic();
+  const box = $("convoError");
+  box.replaceChildren(el("span", {}, (MIC_MSG[code] || "There was a problem with speech recognition. Try again.") + " "));
+  if (partial) {
+    if (st.activity.allowTyping) {
+      $("typeInput").value = partial;
+      box.append(el("span", {}, "What was heard is in the text box: correct it if needed and press Send."));
+    } else {
+      box.append(el("button", {
+        class: "small", onclick: () => { setError("convoError", ""); sendTurn({ text: partial, typed: false, turnId: uuid() }); },
+      }, `Send what was heard: “${partial.slice(0, 60)}${partial.length > 60 ? "…" : ""}”`));
+    }
+  }
+  box.classList.remove("hidden");
+}
 
 // ---------------------------------------------------------------- join
 
 const params = new URLSearchParams(location.search);
 $("code").value = (params.get("a") || localStorage.getItem("oralfle.code") || "").toUpperCase();
-$("name").value = localStorage.getItem("oralfle.name") || "";
-$("sid").value = localStorage.getItem("oralfle.sid") || "";
+// Names and student numbers are not pre-filled: lab computers are shared.
 
 $("joinBtn").addEventListener("click", join);
 for (const id of ["code", "name", "sid"]) $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") join(); });
@@ -83,19 +131,18 @@ async function join() {
   setError("joinError", "");
   const code = $("code").value.trim().toUpperCase();
   const name = $("name").value.trim();
-  if (!code) return setError("joinError", "Entrez le code de l'activité.");
-  if (!name) return setError("joinError", "Entrez votre nom.");
+  if (!code) return setError("joinError", "Enter the activity code.");
+  if (!name) return setError("joinError", "Enter your name.");
   $("joinBtn").disabled = true;
   try {
     const a = await api(`/api/activity/${encodeURIComponent(code)}`);
     localStorage.setItem("oralfle.code", code);
-    localStorage.setItem("oralfle.name", name);
-    localStorage.setItem("oralfle.sid", $("sid").value.trim());
     st.code = code;
     st.activity = a;
-    renderBrief(a);
     show("brief");
+    await renderBrief(a);
   } catch (e) {
+    show("join");
     setError("joinError", e.message);
   } finally {
     $("joinBtn").disabled = false;
@@ -104,62 +151,108 @@ async function join() {
 
 // ---------------------------------------------------------------- brief
 
-const LEVEL_TXT = { A1: "A1 — débutant", A2: "A2 — élémentaire", B1: "B1 — intermédiaire", B2: "B2 — avancé", C1: "C1 — autonome" };
+const LEVEL_TXT = { A1: "A1 · Beginner", A2: "A2 · Elementary", B1: "B1 · Intermediate", B2: "B2 · Upper-intermediate", C1: "C1 · Advanced" };
+
+function personaLine(a) {
+  const p = a.persona || {};
+  const scene = SCENES[a.scene]?.label || "";
+  return [p.name, p.role, scene].filter(Boolean).join(" · ");
+}
+
+function chip(text, title, cls = "") { return el("span", { class: `chip ${cls}`, title: title || "" }, text); }
 
 async function renderBrief(a) {
   $("topActivity").textContent = a.title;
   $("bLevel").textContent = LEVEL_TXT[a.level] || a.level;
   $("bFormat").textContent = a.formatLabel || "";
   $("bTitle").textContent = a.title;
+  $("bInstrEn").textContent = a.studentInstructionsEn || a.studentInstructions || "";
   $("bInstr").textContent = a.studentInstructions || "";
-  $("bInstrEn").textContent = a.studentInstructionsEn || "";
-  $("bInstrEnWrap").classList.toggle("hidden", !a.studentInstructionsEn);
-  $("bStudentRole").textContent = a.studentRole || "vous-même";
-  $("bAiRole").textContent = a.aiRole || "";
-  $("bRolesWrap").classList.toggle("hidden", !a.aiRole);
+  $("bInstrFrWrap").classList.toggle("hidden", !a.studentInstructions || !a.studentInstructionsEn);
+  $("bRoles").textContent = [a.studentRole && `You: ${a.studentRole}`, a.persona?.name && `Your partner: ${a.persona.name}${a.persona.role ? `, ${a.persona.role}` : ""}`].filter(Boolean).join(" · ");
   const goals = $("bGoals"); goals.replaceChildren(...(a.goals || []).map((g) => el("li", {}, g)));
   $("bGoalsWrap").classList.toggle("hidden", !(a.goals || []).length);
-  $("bLimits").textContent = `Durée : ${a.timeLimitMin} min maximum · au moins ${a.minTurns} prises de parole, au plus ${a.maxTurns}.`;
+  const f = a.focus || { grammar: [], functions: [] };
+  $("bFocus").replaceChildren(
+    ...f.functions.map((x) => chip(x.label, x.fr, "fn")),
+    ...f.grammar.map((x) => chip(x.label, x.fr, "gr")),
+  );
+  $("bFocusWrap").classList.toggle("hidden", !f.functions.length && !f.grammar.length);
+  $("bLimits").textContent = `Up to ${a.timeLimitMin} min · speak at least ${a.minTurns} times (at most ${a.maxTurns}).`;
   $("bRubric").replaceChildren(...a.rubric.map((c) => el("li", {}, el("strong", {}, `${c.name} (/${c.max}) `), c.description || "")));
-  $("bAudioNote").textContent = a.recordAudio ? " ainsi que l'enregistrement audio de vos réponses" : "";
+  const recording = a.recordAudio && canRecordWhileListening();
+  $("bAudioNote").textContent = recording ? ", the audio recording of your answers" : "";
+  $("bVoiceNote").textContent = a.avatarMode === "photoreal"
+    ? "; the partner's lines are turned into video by HeyGen LiveAvatar"
+    : a.voiceEngine === "elevenlabs" ? "; the partner's lines are turned into speech by ElevenLabs" : "";
+
+  // Scene preview
+  stage.briefScene?.destroy(); stage.briefAvatar?.destroy();
+  const box = $("briefStage");
+  box.replaceChildren();
+  box.setAttribute("aria-label", `${SCENES[a.scene]?.label || "Scene"}: ${describePersona(a.persona)}`);
+  if (a.avatarMode !== "none") stage.briefAvatar = createAvatar(box, a.persona);
+  stage.briefScene = renderScene(box, a.scene, a.props || null);
+  stage.briefAvatar?.setExpression("smile");
+  $("briefPersona").textContent = personaLine(a);
 
   // Browser checks
   const b = browserInfo();
   const warn = [];
   if (!support.recognition) {
     warn.push(b.firefox
-      ? "Firefox ne permet pas la reconnaissance vocale. Utilisez Chrome, Edge ou Safari."
-      : "Ce navigateur ne permet pas la reconnaissance vocale. Utilisez Chrome, Edge ou Safari (à jour).");
-    if (a.allowTyping) warn.push("Vous pourrez quand même répondre en tapant au clavier, mais l'activité est prévue à l'oral.");
+      ? "Firefox cannot recognise speech. Please use Chrome, Edge or Safari."
+      : "This browser cannot recognise speech. Please use an up-to-date Chrome, Edge or Safari.");
+    if (a.allowTyping) warn.push("You can still type your answers, but this activity is meant to be spoken.");
   }
-  if (b.ios && !b.safari && support.recognition === false) warn.push("Sur iPhone/iPad, utilisez Safari.");
-  const voices = await frenchVoices();
-  if (!support.synthesis || !voices.length) {
-    st.forceText = true;
-    warn.push("Aucune voix française n'est installée sur cet appareil : les réponses de l'IA s'afficheront en texte. (Windows : Paramètres › Heure et langue › Voix ; macOS/iOS : Réglages › Accessibilité › Contenu énoncé › Voix.)");
+  if (b.ios && !b.safari) warn.push("On iPhone/iPad, speech recognition works best in Safari.");
+  if (b.brave || b.opera) warn.push("Brave and Opera often block speech recognition. If the microphone test fails, use Chrome, Edge or Safari.");
+  if (a.recordAudio && !canRecordWhileListening()) warn.push("Your teacher asked for audio recordings, but phones cannot record and recognise speech at the same time: only the text of your answers will be saved. Use a computer if you can.");
+  await initVoice(a);
+  if (st.forceText) {
+    warn.push("No French voice is installed on this device, so the partner's lines will be shown as text. (Windows: Settings › Time & language › Speech; macOS/iOS: Settings › Accessibility › Spoken Content › Voices.)");
   }
   $("browserWarn").replaceChildren(...warn.map((w) => el("p", {}, w)));
   $("browserWarn").classList.toggle("hidden", !warn.length);
   $("testMic").disabled = !support.recognition;
-
-  const sel = $("voiceSel");
-  sel.replaceChildren(...voices.map((v) => el("option", { value: v.name }, `${v.name} (${v.lang})`)));
-  const saved = localStorage.getItem("oralfle.voice");
-  if (saved && voices.some((v) => v.name === saved)) sel.value = saved;
-  sel.parentElement.classList.toggle("hidden", voices.length < 2);
-  await speaker.init(sel.value);
   updateStart();
 }
 
+async function initVoice(a) {
+  const voices = await frenchVoices(a.persona?.gender || "");
+  const engine = a.avatarMode === "photoreal" ? "photoreal" : a.voiceEngine;
+  st.forceText = engine === "browser" && (!support.synthesis || !voices.length);
+  const sel = $("voiceSel");
+  sel.replaceChildren(...voices.map((v) => el("option", { value: v.name }, `${v.name} (${v.lang})`)));
+  if (voiceName && voices.some((v) => v.name === voiceName)) sel.value = voiceName;
+  else voiceName = sel.value || "";
+  // The choice only matters for the device's own voices.
+  $("voiceSelWrap").classList.toggle("hidden", engine !== "browser" || voices.length < 2);
+  stage.voice?.stop();
+  stage.voice = new VoiceOut({ engine: engine === "photoreal" ? "browser" : engine, sessionId: st.sessionId || "", avatar: stage.briefAvatar, persona: a.persona, browserVoice: voiceName });
+  await stage.voice.init();
+}
+
+onVoicesChanged(async () => {
+  if (!st.activity || !st.forceText) return;
+  const voices = await frenchVoices();
+  if (voices.length) {
+    st.forceText = false;
+    await initVoice(st.activity);
+    if (!$("brief").classList.contains("hidden")) renderBrief(st.activity);
+  }
+});
+
 $("voiceSel").addEventListener("change", async () => {
-  localStorage.setItem("oralfle.voice", $("voiceSel").value);
-  await speaker.init($("voiceSel").value);
-  speaker.speak("Bonjour ! Voici ma voix.", st.activity.speechRate);
+  voiceName = $("voiceSel").value;
+  localStorage.setItem("oralfle.voice", voiceName);
+  await initVoice(st.activity);
+  stage.voice.speak("Bonjour ! Voici ma voix.", st.activity.speechRate);
 });
 
 $("testSpeaker").addEventListener("click", () => {
-  unlockAudio();
-  speaker.speak("Bonjour ! Si vous m'entendez bien, tout fonctionne.", st.activity?.speechRate || 1);
+  VoiceOut.unlock();
+  stage.voice?.speak("Bonjour ! Si vous m'entendez bien, tout fonctionne.", st.activity?.speechRate || 1);
 });
 
 let micTest = null;
@@ -168,25 +261,29 @@ $("testMic").addEventListener("click", async () => {
   if (micTest) {
     clearTimeout(micTest);
     micTest = null;
+    $("testMic").textContent = "🎙 Test microphone";
     const r = await listener.stop();
-    $("testMic").textContent = "🎙 Tester le micro";
-    out.textContent = r && r.text
-      ? `✓ Entendu : « ${r.text} »`
-      : "Rien n'a été entendu. Vérifiez que le bon micro est choisi et parlez plus près.";
+    if (r && r.text) {
+      st.micTested = true;
+      out.textContent = `✓ Heard: “${r.text}”`;
+    } else {
+      out.textContent = "Nothing was heard. Check that the right microphone is selected and speak closer to it.";
+    }
+    updateStart();
     return;
   }
-  speaker.stop();
-  out.textContent = "Dites : « Bonjour, je m'appelle… » puis appuyez sur Arrêter.";
-  $("testMic").textContent = "⏹ Arrêter";
+  stage.voice?.stop();
+  out.textContent = "Say: « Bonjour, je m'appelle… » then press Stop.";
+  $("testMic").textContent = "⏹ Stop";
   try {
-    if (st.activity.recordAudio) await getMic(); // ask permission once, up front
-    await listener.start();
-    micTest = setTimeout(() => $("testMic").click(), 8000);
+    // Test exactly what the conversation will use (recording + recognition).
+    await listener.start({ record: st.activity.recordAudio });
+    micTest = setTimeout(() => { if (micTest) $("testMic").click(); }, 8000);
   } catch (e) {
-    $("testMic").textContent = "🎙 Tester le micro";
+    $("testMic").textContent = "🎙 Test microphone";
     out.textContent = e?.name === "NotAllowedError"
-      ? "Le micro est bloqué : autorisez-le dans les réglages du navigateur."
-      : "Impossible de démarrer le micro.";
+      ? "The microphone is blocked: allow it in your browser settings."
+      : "The microphone could not start.";
   }
 });
 
@@ -194,13 +291,20 @@ function canSpeak() { return support.recognition; }
 function updateStart() {
   const ok = $("consent").checked && (canSpeak() || st.activity?.allowTyping);
   $("startBtn").disabled = !ok;
+  $("startHint").classList.toggle("hidden", st.micTested || !canSpeak());
 }
 $("consent").addEventListener("change", updateStart);
 
 $("startBtn").addEventListener("click", async () => {
   setError("startError", "");
-  unlockAudio();
-  if (micTest) { clearTimeout(micTest); micTest = null; await listener.stop({ discard: true }); }
+  VoiceOut.unlock();
+  let liveUnlock = null;
+  if (st.activity.avatarMode === "photoreal") {
+    // Must run inside the click so the video may play with sound.
+    try { liveUnlock = (await import("/liveavatar.js")).unlockLiveAvatarAudio(); } catch { /* ignore */ }
+  }
+  void liveUnlock;
+  if (micTest) { clearTimeout(micTest); micTest = null; await listener.stop({ discard: true }); $("testMic").textContent = "🎙 Test microphone"; }
   $("startBtn").disabled = true;
   try {
     const b = browserInfo();
@@ -208,7 +312,7 @@ $("startBtn").addEventListener("click", async () => {
       method: "POST",
       body: JSON.stringify({
         code: st.code, name: $("name").value.trim(), studentId: $("sid").value.trim(),
-        clientInfo: `${navigator.userAgent.slice(0, 200)} | rec:${support.recognition} tts:${support.synthesis} mobile:${b.mobile}`,
+        clientInfo: `${navigator.userAgent.slice(0, 200)} | rec:${support.recognition} tts:${support.synthesis} mobile:${b.mobile} mic:${st.micTested}`,
       }),
     });
     st.sessionId = r.sessionId;
@@ -216,9 +320,16 @@ $("startBtn").addEventListener("click", async () => {
     st.transcript = [{ role: "ai", text: r.opening }];
     st.turns = 0;
     st.ended = false;
+    st.pending = null;
+    st.events = [];
     st.startMs = Date.now();
-    localStorage.setItem(STORE, JSON.stringify({ id: r.sessionId }));
-    enterConversation();
+    finishing = false;
+    $("interim").textContent = "";
+    $("typeInput").value = "";
+    setError("convoError", "");
+    sessionStorage.setItem(STORE, JSON.stringify({ id: r.sessionId }));
+    await enterConversation();
+    setExpression(r.expression || "smile");
     say(r.opening);
   } catch (e) {
     setError("startError", e.message);
@@ -228,23 +339,69 @@ $("startBtn").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- conversation
 
-function enterConversation() {
+async function buildStage() {
+  const a = st.activity;
+  stage.scene?.destroy(); stage.avatar?.destroy();
+  if (stage.live) { try { await stage.live.disconnect(); } catch { /* ignore */ } stage.live = null; }
+  const box = $("stage");
+  const live = $("liveBox");
+  box.replaceChildren(live);
+  live.classList.add("hidden");
+  live.replaceChildren();
+  box.setAttribute("aria-label", `${SCENES[a.scene]?.label || "Scene"}: ${describePersona(a.persona)}`);
+  stage.avatar = a.avatarMode === "none" ? null : createAvatar(box, a.persona);
+  stage.scene = renderScene(box, a.scene, a.props || null);
+  $("convoPersona").textContent = personaLine(a);
+
+  let engine = a.voiceEngine;
+  if (a.avatarMode === "photoreal") {
+    try {
+      setStatus("Connecting to your conversation partner…");
+      const info = await api(`/api/sessions/${st.sessionId}/liveavatar/start`, { method: "POST", body: "{}", timeoutMs: 30_000 });
+      const { connectLiveAvatar } = await import("/liveavatar.js");
+      live.classList.remove("hidden");
+      stage.live = await connectLiveAvatar(live, info, {
+        onState: (s) => {
+          if (s === "ended" || s === "error") {
+            // The video stopped (time limit or network): carry on with the illustrated avatar.
+            live.classList.add("hidden");
+            stage.live = null;
+            if (stage.voice) { stage.voice.engine = a.voiceEngine === "elevenlabs" ? "elevenlabs" : "browser"; stage.voice.live = null; }
+          }
+        },
+      });
+      engine = "photoreal";
+    } catch (e) {
+      live.classList.add("hidden");
+      stage.live = null;
+      const n = $("convoNotice");
+      n.textContent = `The photoreal avatar is not available (${e.message}). Continuing with the illustrated partner.`;
+      n.classList.remove("hidden");
+    }
+  }
+  stage.voice?.stop();
+  stage.voice = new VoiceOut({ engine, sessionId: st.sessionId, avatar: stage.avatar, live: stage.live, persona: a.persona, browserVoice: voiceName });
+  await stage.voice.init();
+}
+
+async function enterConversation() {
   const a = st.activity;
   $("cTitle").textContent = a.title;
-  $("cRole").textContent = a.aiRole ? `L'IA : ${a.aiRole}` : "";
+  $("convoNotice").classList.add("hidden");
+  const f = a.focus || { grammar: [], functions: [] };
+  $("cFocus").replaceChildren(...f.functions.map((x) => chip(x.label, x.fr, "fn")), ...f.grammar.map((x) => chip(x.label, x.fr, "gr")));
   $("transcript").replaceChildren();
   for (const m of st.transcript) addBubble(m.role, m.text);
   $("translateBtn").classList.toggle("hidden", !a.allowEnglishHelp);
   $("hintBtn").classList.toggle("hidden", !a.allowEnglishHelp);
-  const typing = a.allowTyping;
-  $("typeWrap").classList.toggle("hidden", !typing);
+  $("typeWrap").classList.toggle("hidden", !a.allowTyping);
   $("micBtn").parentElement.classList.toggle("hidden", !canSpeak());
-  $("repeatBtn").disabled = !support.synthesis || st.forceText;
-  $("slowerBtn").disabled = !support.synthesis || st.forceText;
   show("convo");
   clearInterval(st.timer);
   st.timer = setInterval(tick, 1000);
   tick();
+  updateMic();
+  await buildStage();
   updateMic();
 }
 
@@ -253,8 +410,8 @@ function tick() {
   const sec = Math.floor((Date.now() - st.startMs) / 1000);
   const mm = Math.floor(sec / 60), ss = String(sec % 60).padStart(2, "0");
   $("cTimer").textContent = `${mm}:${ss} / ${a.timeLimitMin}:00`;
-  $("cTurns").textContent = `${st.turns}/${a.maxTurns} échanges`;
-  if (sec > a.timeLimitMin * 60 + 4 * 60 && !st.ended && !st.busy) finish(); // hard stop
+  $("cTurns").textContent = `${st.turns}/${a.maxTurns} turns`;
+  if (sec > a.timeLimitMin * 60 + 4 * 60 && !st.ended) finish(); // hard stop
 }
 
 function aiTextMode() {
@@ -264,9 +421,9 @@ function aiTextMode() {
 
 function addBubble(role, text) {
   const box = $("transcript");
-  const who = { ai: "Partenaire IA", student: "Moi", help: "Aide" }[role];
+  const who = { ai: st.activity?.persona?.name || "Partner", student: "Me", help: "Help" }[role];
   const cls = role === "student" ? "me" : role;
-  const t = el("span", { class: "text" }, text);
+  const t = el("span", { class: "text", lang: role === "help" ? "en" : "fr" }, text);
   const b = el("div", { class: `bubble ${cls}` }, el("span", { class: "who" }, who), t);
   if (role === "ai") {
     const mode = aiTextMode();
@@ -276,37 +433,56 @@ function addBubble(role, text) {
       if (mode === "on_request") {
         b.append(el("br"), el("button", {
           class: "reveal small",
-          onclick: (e) => { b.classList.remove("masked"); t.removeAttribute("aria-hidden"); e.target.remove(); },
-        }, "Afficher le texte"));
+          onclick: (e) => { b.classList.remove("masked"); t.removeAttribute("aria-hidden"); e.target.remove(); st.events.push("show_text"); },
+        }, "Show text"));
       }
     }
   }
   box.append(b);
   box.scrollTop = box.scrollHeight;
+  return b;
+}
+
+function showSubtitle(text) {
+  const s = $("subtitle");
+  if (aiTextMode() !== "always" || !text) { s.classList.add("hidden"); return; }
+  s.textContent = text;
+  s.classList.remove("hidden");
 }
 
 function setStatus(s) { $("status").textContent = s; }
 
+// The partner's facial expression (from the tag at the start of each AI line).
+function setExpression(e) {
+  stage.avatar?.setExpression(e);
+  $("stage").dataset.expression = e;
+}
+
 function updateMic() {
   const btn = $("micBtn");
   btn.classList.toggle("listening", st.listening);
-  btn.disabled = st.busy || st.ended;
-  btn.setAttribute("aria-label", st.listening ? "Envoyer ma réponse" : "Parler");
+  btn.disabled = st.busy || st.ended || st.starting;
+  btn.setAttribute("aria-label", st.listening ? "Send my answer" : "Speak");
   $("cancelBtn").classList.toggle("hidden", !st.listening);
   $("typeSend").disabled = st.busy || st.ended || st.listening;
+  $("endBtn").disabled = st.busy || st.ended;
+  const noVoice = st.forceText;
   for (const id of ["repeatBtn", "slowerBtn", "translateBtn", "hintBtn"]) {
-    if (!$(id).classList.contains("hidden")) $(id).disabled = st.busy || st.listening || (id.includes("peat") || id.includes("lower") ? (!support.synthesis || st.forceText) : false);
+    if (!$(id).classList.contains("hidden")) $(id).disabled = st.busy || st.listening || st.ended || (/repeat|slower/.test(id) && noVoice);
   }
-  if (st.ended) setStatus("Conversation terminée.");
-  else if (st.listening) setStatus("Je vous écoute… Appuyez de nouveau pour envoyer.");
-  else if (st.busy) setStatus("Le partenaire réfléchit…");
-  else if (speaker.speaking) setStatus("Le partenaire parle… (appuyez sur le micro pour l'interrompre)");
-  else setStatus(canSpeak() ? "À vous ! Appuyez sur le micro pour parler." : "À vous ! Écrivez votre réponse.");
+  const name = st.activity?.persona?.name || "Your partner";
+  if (st.ended) setStatus("The conversation is over.");
+  else if (st.listening) setStatus("Listening… Tap again to send.");
+  else if (st.busy) setStatus(`${name} is thinking…`);
+  else if (stage.voice?.speaking) setStatus(`${name} is speaking… (tap the microphone to interrupt)`);
+  else setStatus(canSpeak() ? "Your turn! Tap the microphone to speak." : "Your turn! Type your answer.");
+  if (!stage.voice?.speaking) stage.avatar?.setState(st.listening ? "listening" : st.busy ? "thinking" : "idle");
 }
 
 async function say(text, rate) {
-  if (st.forceText) { updateMic(); return; }
-  const p = speaker.speak(text, rate || st.activity.speechRate);
+  showSubtitle(text);
+  if (st.forceText || !stage.voice) { updateMic(); return; }
+  const p = stage.voice.speak(text, rate || st.activity.speechRate);
   updateMic();
   await p;
   updateMic();
@@ -322,35 +498,38 @@ document.addEventListener("keydown", (e) => {
 });
 
 async function toggleMic() {
-  if (st.busy || st.ended) return;
+  if (st.busy || st.ended || st.starting) return;
   setError("convoError", "");
   if (!st.listening) {
-    speaker.stop();
+    stage.voice?.stop();
     $("interim").textContent = "…";
     st.listening = true;
+    st.starting = true;
     updateMic();
     try {
       await listener.start({ record: st.activity.recordAudio });
     } catch {
       st.listening = false;
-      setError("convoError", "Impossible de démarrer la reconnaissance vocale.");
+      setError("convoError", "Speech recognition could not start.");
     }
+    st.starting = false;
+    if (!listener.active) st.listening = false;
     updateMic();
     return;
   }
   st.listening = false;
   st.busy = true;
   updateMic();
-  setStatus("Transcription…");
+  setStatus("Transcribing…");
   const r = await listener.stop();
   st.busy = false;
   $("interim").textContent = "";
   if (!r || !r.text) {
     updateMic();
-    setStatus("Je n'ai rien entendu. Appuyez sur le micro et parlez un peu plus fort.");
+    setStatus("I didn't hear anything. Tap the microphone and speak a little louder.");
     return;
   }
-  await sendTurn({ text: r.text, confidence: r.confidence, alternatives: r.alternatives, audio: r.audio, typed: false });
+  await sendTurn({ text: r.text, confidence: r.confidence, alternatives: r.alternatives, audio: r.audio, typed: false, turnId: uuid() });
 }
 
 $("cancelBtn").addEventListener("click", async () => {
@@ -366,28 +545,36 @@ function sendTyped() {
   const t = $("typeInput").value.trim();
   if (!t || st.busy || st.ended) return;
   $("typeInput").value = "";
-  sendTurn({ text: t, typed: true });
+  sendTurn({ text: t, typed: true, turnId: uuid() });
 }
 
-async function sendTurn(turn, retry = false) {
+function sendTurn(turn, retry = false) {
+  const p = doSendTurn(turn, retry);
+  st.inflight = p;
+  return p.finally(() => { if (st.inflight === p) st.inflight = null; });
+}
+
+async function doSendTurn(turn, retry) {
   st.busy = true;
   if (!retry) {
-    addBubble("student", turn.text);
+    turn.bubble = addBubble("student", turn.text);
     st.transcript.push({ role: "student", text: turn.text });
   }
   updateMic();
-  const turnNo = st.turns + 1;
-  if (turn.audio && !retry) uploadAudio(turn.audio, turnNo);
+  const events = st.events.splice(0);
   try {
     const r = await api(`/api/sessions/${st.sessionId}/turn`, {
       method: "POST",
-      body: JSON.stringify({ text: turn.text, confidence: turn.confidence ?? undefined, alternatives: turn.alternatives, typed: turn.typed, retry }),
+      body: JSON.stringify({ text: turn.text, turnId: turn.turnId, confidence: turn.confidence ?? undefined, alternatives: turn.alternatives, typed: turn.typed, events }),
     });
     st.pending = null;
     st.turns = r.turn;
     st.busy = false;
+    if (turn.audio && !turn.uploaded) { turn.uploaded = true; uploadAudio(turn.audio, r.turn); }
+    if (finishing) return; // the student pressed End meanwhile
     st.transcript.push({ role: "ai", text: r.reply });
     addBubble("ai", r.reply);
+    setExpression(r.expression || "neutral");
     tick();
     if (r.ended) {
       st.ended = true;
@@ -399,13 +586,28 @@ async function sendTurn(turn, retry = false) {
     }
   } catch (e) {
     st.busy = false;
+    st.events.unshift(...events);
+    if (typeof e.turn === "number") st.turns = e.turn;
+    if (turn.audio && !turn.uploaded && e.code !== "refusal" && typeof e.turn === "number" && e.turn > 0) {
+      turn.uploaded = true; uploadAudio(turn.audio, e.turn);
+    }
     updateMic();
     if (e.code === "ended" || e.code === "time_up") { st.ended = true; finish(); return; }
+    if (e.code === "refusal" || e.code === "too_many_tries") {
+      // This answer was not kept: let the student say it differently.
+      turn.bubble?.remove();
+      for (let i = st.transcript.length - 1; i >= 0; i--) {
+        if (st.transcript[i].role === "student" && st.transcript[i].text === turn.text) { st.transcript.splice(i, 1); break; }
+      }
+      st.pending = null;
+      setError("convoError", e.message);
+      return;
+    }
     st.pending = turn;
     const box = $("convoError");
     box.replaceChildren(el("span", {}, e.message + " "), el("button", {
       class: "small", onclick: () => { setError("convoError", ""); sendTurn(st.pending, true); },
-    }, "Réessayer"));
+    }, "Try again"));
     box.classList.remove("hidden");
   }
 }
@@ -423,32 +625,49 @@ async function doUpload(blob, turn) {
   } catch { /* the transcript is what matters; audio is a bonus */ }
 }
 
+function lastAi() { return [...st.transcript].reverse().find((m) => m.role === "ai"); }
 $("repeatBtn").addEventListener("click", () => {
-  const last = [...st.transcript].reverse().find((m) => m.role === "ai");
-  if (last) say(last.text);
+  const last = lastAi();
+  if (last) { st.events.push("repeat"); say(last.text); }
 });
 $("slowerBtn").addEventListener("click", () => {
-  const last = [...st.transcript].reverse().find((m) => m.role === "ai");
-  if (last) say(last.text, Math.max(0.5, st.activity.speechRate * 0.7));
+  const last = lastAi();
+  if (last) { st.events.push("slower"); say(last.text, Math.max(0.5, st.activity.speechRate * 0.7)); }
 });
-async function help(kind, btn) {
-  btn.disabled = true;
+async function help(kind) {
+  if (st.busy || st.ended) return;
+  st.busy = true;
+  updateMic();
   try {
-    const r = await api(`/api/sessions/${st.sessionId}/help`, { method: "POST", body: JSON.stringify({ kind }) });
+    const r = await api(`/api/sessions/${st.sessionId}/help`, { method: "POST", body: JSON.stringify({ kind }), timeoutMs: 40_000 });
     addBubble("help", r.text);
   } catch (e) {
     setError("convoError", e.message);
   } finally {
-    btn.disabled = false;
+    st.busy = false;
+    updateMic();
   }
 }
-$("translateBtn").addEventListener("click", (e) => help("translate", e.currentTarget));
-$("hintBtn").addEventListener("click", (e) => help("hint", e.currentTarget));
+$("translateBtn").addEventListener("click", () => help("translate"));
+$("hintBtn").addEventListener("click", () => help("hint"));
+
+$("toggleTranscript").addEventListener("click", (e) => {
+  const t = $("transcript");
+  const hide = !t.classList.contains("hidden");
+  t.classList.toggle("hidden", hide);
+  e.currentTarget.textContent = hide ? "Show transcript" : "Hide transcript";
+  e.currentTarget.setAttribute("aria-expanded", String(!hide));
+});
 
 $("endBtn").addEventListener("click", () => {
   const a = st.activity;
-  if (st.turns < a.minTurns && !confirm(`Vous n'avez fait que ${st.turns} échange(s) sur ${a.minTurns} demandés. Terminer quand même ?`)) return;
+  if (st.turns < a.minTurns && !confirm(`You have only spoken ${st.turns} time(s); the activity asks for ${a.minTurns}. End anyway?`)) return;
   finish();
+});
+
+// Stop a photoreal avatar session (and its billing) if the page is closed.
+window.addEventListener("pagehide", () => {
+  if (stage.live && st.sessionId) navigator.sendBeacon?.(`/api/sessions/${st.sessionId}/liveavatar/stop`);
 });
 
 // ---------------------------------------------------------------- end
@@ -460,55 +679,93 @@ async function finish() {
   st.ended = true;
   clearInterval(st.timer);
   if (st.listening) { st.listening = false; await listener.stop({ discard: true }); }
-  speaker.stop();
+  releaseMic();
+  stage.voice?.stop();
+  // Let a turn being sent finish, so the last answer is included in the feedback.
+  if (st.inflight) await Promise.race([st.inflight, new Promise((r) => setTimeout(r, 30000))]);
+  if (stage.live) { try { await stage.live.disconnect(); } catch { /* ignore */ } stage.live = null; }
   show("done");
   $("feedback").replaceChildren();
-  $("doneMsg").replaceChildren(el("span", { class: "spinner" }), " Analyse de votre conversation en cours… (jusqu'à une minute)");
-  // let the last audio clip finish uploading (at most 15 s)
+  $("doneMsg").replaceChildren(el("span", { class: "spinner" }), " Preparing your feedback… (this can take a minute or two)");
+  // Let the last audio clip finish uploading (at most 15 s).
   await Promise.race([Promise.allSettled([...uploads]), new Promise((r) => setTimeout(r, 15000))]);
+  await requestFeedback();
+}
+
+async function requestFeedback() {
   try {
-    const r = await api(`/api/sessions/${st.sessionId}/finish`, { method: "POST", body: "{}" });
-    localStorage.removeItem(STORE);
+    const r = await api(`/api/sessions/${st.sessionId}/finish`, { method: "POST", body: "{}", timeoutMs: 330_000 });
+    if (r.status !== "evaluating") sessionStorage.removeItem(STORE);
     renderFeedback(r);
   } catch (e) {
-    $("doneMsg").textContent = `Votre conversation est enregistrée. (${e.message})`;
-  } finally {
-    finishing = false;
+    $("doneMsg").replaceChildren(el("span", {}, `Your conversation is saved. (${e.message}) `), retryButton());
   }
 }
+
+function retryButton() {
+  return el("button", {
+    class: "small", onclick: () => {
+      $("doneMsg").replaceChildren(el("span", { class: "spinner" }), " Preparing your feedback…");
+      requestFeedback();
+    },
+  }, "Try again");
+}
+
+const ACHIEVED = { yes: "✓ Done", partly: "◐ Partly", no: "✗ Not yet" };
 
 function renderFeedback(r) {
   const fb = r.feedback;
   if (!fb) {
-    $("doneMsg").textContent = r.note || "Votre conversation est enregistrée. Votre enseignant·e vous donnera un retour.";
+    $("doneMsg").replaceChildren(el("span", {}, (r.note || "Your conversation is saved. Your teacher will give you feedback.") + " "),
+      (r.retryable || r.status === "evaluating") ? retryButton() : null);
     return;
   }
-  $("doneMsg").textContent = "Voici un premier retour proposé par l'IA. C'est votre enseignant·e qui décide de la note finale.";
+  $("doneMsg").textContent = "Here is a first round of feedback suggested by the AI. Your teacher decides the final mark.";
   const out = $("feedback");
-  if (fb.comment) out.append(el("div", { class: "card" }, el("h2", {}, "Commentaire"), el("p", {}, fb.comment)));
+  out.replaceChildren();
+  if (fb.comment) out.append(el("div", { class: "card" }, el("h2", {}, "Comment"), el("p", {}, fb.comment)));
   if (fb.criteria) {
-    const t = el("table", {}, el("tr", {}, el("th", {}, "Critère"), el("th", {}, "Points"), el("th", {}, "Justification")));
+    const t = el("table", {}, el("tr", {}, el("th", {}, "Criterion"), el("th", {}, "Points"), el("th", {}, "Why")));
     for (const c of fb.criteria) t.append(el("tr", {}, el("td", {}, c.name), el("td", { class: "score" }, `${c.score}/${c.max}`), el("td", {}, c.justification)));
-    t.append(el("tr", {}, el("td", {}, el("strong", {}, "Total proposé")), el("td", { class: "score" }, `${fb.total}/${fb.max}`), el("td", {})));
-    out.append(el("div", { class: "card" }, el("h2", {}, "Grille"), t));
+    t.append(el("tr", {}, el("td", {}, el("strong", {}, "Suggested total")), el("td", { class: "score" }, `${fb.total}/${fb.max}`), el("td", {})));
+    out.append(el("div", { class: "card" }, el("h2", {}, "Rubric"), t));
+  }
+  if (fb.focusFunctions?.length || fb.focusGrammar?.length) {
+    const card = el("div", { class: "card" }, el("h2", {}, "Today's focus"));
+    if (fb.focusFunctions?.length) {
+      card.append(el("ul", { class: "tight focus-list" }, ...fb.focusFunctions.map((f) =>
+        el("li", {}, el("span", { class: `ach ${f.achieved}` }, ACHIEVED[f.achieved] || f.achieved), " ", el("strong", {}, f.label), f.evidence ? ` — ${f.evidence}` : ""))));
+    }
+    for (const g of fb.focusGrammar || []) {
+      const block = el("div", { class: "focus-g" },
+        el("h3", {}, `${g.label} `, el("span", { class: "muted" }, g.attempts ? `${g.correct}/${g.attempts} correct` : "not used")),
+        g.comment ? el("p", {}, g.comment) : null);
+      if (g.examples?.length) {
+        block.append(el("ul", { class: "tight" }, ...g.examples.map((x) =>
+          el("li", { lang: "fr" }, x.ok ? "✓ " : "✗ ", el("em", {}, x.quote), !x.ok && x.correction ? el("span", {}, " → ", el("strong", {}, x.correction)) : null))));
+      }
+      card.append(block);
+    }
+    out.append(card);
   }
   const lists = el("div", { class: "grid2" });
-  if (fb.strengths?.length) lists.append(el("div", { class: "card" }, el("h3", {}, "Points forts"), el("ul", { class: "tight" }, ...fb.strengths.map((s) => el("li", {}, s)))));
-  if (fb.improvements?.length) lists.append(el("div", { class: "card" }, el("h3", {}, "À travailler"), el("ul", { class: "tight" }, ...fb.improvements.map((s) => el("li", {}, s)))));
+  if (fb.strengths?.length) lists.append(el("div", { class: "card" }, el("h3", {}, "Strengths"), el("ul", { class: "tight" }, ...fb.strengths.map((s) => el("li", {}, s)))));
+  if (fb.improvements?.length) lists.append(el("div", { class: "card" }, el("h3", {}, "To work on"), el("ul", { class: "tight" }, ...fb.improvements.map((s) => el("li", {}, s)))));
   out.append(lists);
+  if (fb.intercultural) out.append(el("div", { class: "card" }, el("h3", {}, "Politeness & culture"), el("p", {}, fb.intercultural)));
   if (fb.errors?.length) {
-    const t = el("table", {}, el("tr", {}, el("th", {}, "Vous avez dit"), el("th", {}, "On dit plutôt"), el("th", {}, "Pourquoi")));
-    for (const e of fb.errors) t.append(el("tr", {}, el("td", {}, e.quote), el("td", {}, el("strong", {}, e.correction)), el("td", {}, e.explanation)));
+    const t = el("table", {}, el("tr", {}, el("th", {}, "You said"), el("th", {}, "Better"), el("th", {}, "Why")));
+    for (const e of fb.errors) t.append(el("tr", {}, el("td", { lang: "fr" }, e.quote), el("td", { lang: "fr" }, el("strong", {}, e.correction)), el("td", {}, e.explanation)));
     out.append(el("div", { class: "card" }, el("h2", {}, "Corrections"), t));
   }
 }
 
 $("downloadBtn").addEventListener("click", () => {
   const a = st.activity;
-  const lines = [`${a.title} (${a.level})`, `${$("name").value} — ${new Date().toLocaleString("fr-FR")}`, ""];
+  const lines = [`${a.title} (${a.level})`, `${$("name").value} — ${new Date().toLocaleString("en-GB")}`, ""];
   for (const m of st.transcript) {
-    if (m.role === "ai") lines.push(`IA : ${m.text}`);
-    else if (m.role === "student") lines.push(`Moi : ${m.text}`);
+    if (m.role === "ai") lines.push(`${a.persona?.name || "Partner"}: ${m.text}`);
+    else if (m.role === "student") lines.push(`Me: ${m.text}`);
   }
   const blob = new Blob([lines.join("\n\n")], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -516,48 +773,68 @@ $("downloadBtn").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 });
 
-$("againBtn").addEventListener("click", () => {
-  st.sessionId = null; st.transcript = []; st.turns = 0; st.ended = false;
+$("againBtn").addEventListener("click", async () => {
+  st.sessionId = null; st.transcript = []; st.turns = 0; st.ended = false; st.pending = null; st.events = [];
+  setError("convoError", "");
+  $("interim").textContent = "";
+  $("typeInput").value = "";
   $("consent").checked = false;
-  updateStart();
-  $("startBtn").disabled = true;
   show("brief");
+  await renderBrief(st.activity);
 });
 
 // ---------------------------------------------------------------- resume after reload
 
 (async function resume() {
   let saved;
-  try { saved = JSON.parse(localStorage.getItem(STORE) || "null"); } catch { saved = null; }
+  try { saved = JSON.parse(sessionStorage.getItem(STORE) || "null"); } catch { saved = null; }
   if (!saved?.id) return;
   try {
     const s = await api(`/api/sessions/${saved.id}`);
-    if (s.status !== "active") { localStorage.removeItem(STORE); return; }
-    if (s.elapsedMin > s.activity.timeLimitMin + 4) { localStorage.removeItem(STORE); return; }
     st.sessionId = s.sessionId;
     st.activity = s.activity;
     st.code = s.activity.code;
     st.transcript = s.transcript;
     st.turns = s.turns;
     st.startMs = Date.now() - s.elapsedMin * 60000;
+    $("name").value = s.studentName || "";
+    const overTime = s.elapsedMin > s.activity.timeLimitMin + 4;
+    if (s.status === "evaluated") {
+      show("done");
+      sessionStorage.removeItem(STORE);
+      renderFeedback({ feedback: s.feedback, note: "Your conversation is saved." });
+      return;
+    }
+    if (s.status !== "active" || overTime) {
+      // Finished (or timed out) but no feedback yet: get it now.
+      st.ended = true;
+      show("done");
+      $("doneMsg").replaceChildren(el("span", { class: "spinner" }), " Preparing your feedback…");
+      await requestFeedback();
+      return;
+    }
     const box = $("joinError");
     box.className = "notice";
     box.replaceChildren(
-      el("span", {}, `Une conversation est en cours (« ${s.activity.title} »). `),
+      el("span", {}, `${s.studentName ? `${s.studentName}, you` : "You"} have a conversation in progress (“${s.activity.title}”). `),
       el("button", {
         class: "small primary",
         onclick: async () => {
-          unlockAudio();
-          await renderBrief(s.activity);
-          enterConversation();
-          setStatus("Conversation reprise. À vous !");
+          VoiceOut.unlock();
+          box.classList.add("hidden");
+          await initVoice(s.activity);
+          await enterConversation();
+          const last = [...s.transcript].reverse().find((m) => m.role === "ai");
+          setExpression(s.expression || "neutral");
+          setStatus("Conversation resumed. Your turn!");
+          if (last) showSubtitle(last.text);
         },
-      }, "Reprendre"),
+      }, "Resume"),
       " ",
-      el("button", { class: "small", onclick: () => { localStorage.removeItem(STORE); box.classList.add("hidden"); } }, "Ignorer"),
+      el("button", { class: "small", onclick: () => { sessionStorage.removeItem(STORE); $("name").value = ""; box.classList.add("hidden"); } }, "Not me / start over"),
     );
     box.classList.remove("hidden");
   } catch {
-    localStorage.removeItem(STORE);
+    sessionStorage.removeItem(STORE);
   }
 })();

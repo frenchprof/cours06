@@ -1,4 +1,4 @@
-# Cloudflare Worker for Oral FLE. See README.md for deployment.
+# Cloudflare Worker for the French speaking practice app. See README.md for deployment.
 name = "oral-fle"
 main = "src/worker.js"
 compatibility_date = "2026-11-01"
@@ -15,18 +15,34 @@ database_name = "oral-fle"
 # Replace with the id printed by: npx wrangler d1 create oral-fle
 database_id = "00000000-0000-0000-0000-000000000000"
 
+# Daily clean-up of data older than RETENTION_DAYS (03:17 UTC).
+[triggers]
+crons = ["17 3 * * *"]
+
 [vars]
-# Models: defaults are the most capable model. For lower cost, set CHAT_MODEL = "claude-haiku-5-5".
+# Models. The conversation model answers every spoken turn; a faster model (e.g. "claude-sonnet-5-5"
+# or "claude-haiku-5-5") gives shorter pauses and costs less. The evaluation model writes the feedback.
 CHAT_MODEL = "claude-opus-5-5"
 CHAT_EFFORT = "low"
 EVAL_MODEL = "claude-opus-5-5"
 EVAL_EFFORT = "medium"
-# Spending guards (per UTC day, whole site)
+# Spending guards (per UTC day unless stated)
 MAX_SESSIONS_PER_DAY = "400"
+MAX_SESSIONS_PER_ACTIVITY_PER_DAY = "300"
+MAX_SESSIONS_PER_IP_PER_HOUR = "60"
 MAX_AI_CALLS_PER_DAY = "6000"
-# Set to "1" to run without calling Claude (canned replies) — for rehearsals.
+MAX_TTS_CHARS_PER_DAY = "200000"
+MAX_AVATAR_SESSIONS_PER_DAY = "100"
+# Conversations and recordings older than this are deleted automatically.
+RETENTION_DAYS = "180"
+# Photoreal avatar: "1" uses LiveAvatar's free sandbox (one test avatar, ~1-minute sessions).
+LIVEAVATAR_SANDBOX = "0"
+# Set to "1" to run without calling Claude (canned replies), for rehearsals.
 MOCK_AI = "0"
 
 # Secrets (never put them in this file):
 #   npx wrangler secret put ANTHROPIC_API_KEY
 #   npx wrangler secret put TEACHER_PASSWORD
+# Optional:
+#   npx wrangler secret put ELEVENLABS_API_KEY    # realistic voices with lip-sync
+#   npx wrangler secret put LIVEAVATAR_API_KEY    # photoreal video avatars (HeyGen LiveAvatar)

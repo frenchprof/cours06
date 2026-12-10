@@ -1,143 +1,286 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
-  <title>Oral FLE — Espace enseignant</title>
+  <title>Parlons — Teacher dashboard</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="top">
-    <span class="brand">Oral FLE · Espace enseignant</span>
-    <span class="row"><span class="muted" id="modeBadge"></span><button id="logoutBtn" class="small hidden">Se déconnecter</button></span>
+    <span class="brand">Parlons <span class="muted">· Teacher dashboard</span></span>
+    <span class="row"><span class="muted" id="modeBadge"></span><button id="usageBtn" class="small hidden">Usage &amp; data</button><button id="logoutBtn" class="small hidden">Log out</button></span>
   </header>
 
   <main class="wrap wide">
     <section id="login" class="card stack" style="max-width:420px;margin:40px auto">
-      <h1>Connexion</h1>
-      <div><label for="pw">Mot de passe enseignant</label><input id="pw" type="password" autocomplete="current-password"></div>
+      <h1>Log in</h1>
+      <div><label for="pw">Teacher password</label><input id="pw" type="password" autocomplete="current-password"></div>
       <div id="loginError" class="notice bad hidden" role="alert"></div>
-      <button id="loginBtn" class="primary">Se connecter</button>
+      <button id="loginBtn" class="primary">Log in</button>
     </section>
 
     <section id="app" class="hidden">
       <div class="layout">
         <aside class="card">
-          <h2>Activités</h2>
+          <h2>Activities</h2>
           <div class="list" id="actList"></div>
           <hr style="border:none;border-top:1px solid var(--line);margin:14px 0">
-          <label for="presetSel">Nouvelle activité à partir de</label>
+          <label for="presetSel">New activity from</label>
           <select id="presetSel"></select>
-          <button id="newBtn" class="primary" style="margin-top:8px;width:100%">+ Créer</button>
+          <button id="newBtn" class="primary" style="margin-top:8px;width:100%">+ Create</button>
         </aside>
 
         <div id="main">
-          <div class="card" id="empty"><p>Choisissez une activité ou créez-en une nouvelle à gauche.</p></div>
+          <div class="card" id="empty">
+            <h2>Welcome</h2>
+            <p>Pick an activity on the left, or create one from a ready-made scenario (café, bakery, neighbour, host family, train station, job interview, mock exam, debates…).</p>
+            <p class="muted">Each activity gives students a link and a short code. They talk out loud with an on-screen character; you review the transcript, the AI's suggested marks and (optionally) the recordings, and decide the grade.</p>
+          </div>
+
+          <div id="usageView" class="hidden card stack">
+            <div class="row"><button id="usageBack" class="small">← Back</button><h2 class="grow" style="margin:0">Usage &amp; data</h2></div>
+            <table id="usageTable"></table>
+            <p id="storageInfo" class="muted"></p>
+            <div class="row">
+              <label for="cleanDays" style="margin:0">Delete data older than</label>
+              <input id="cleanDays" type="number" min="1" max="3650" style="width:90px"> days
+              <button id="cleanAudio" class="small">Delete recordings only</button>
+              <button id="cleanAll" class="small danger">Delete conversations and recordings</button>
+            </div>
+            <div id="cleanMsg" class="notice hidden" role="status"></div>
+          </div>
 
           <div id="actView" class="hidden">
             <div class="card">
               <div class="row">
                 <div class="grow">
                   <h1 id="avTitle"></h1>
-                  <div class="row"><span>Code : <span class="code" id="avCode"></span></span><span class="pill" id="avState"></span></div>
+                  <div class="row"><span>Code: <span class="code" id="avCode"></span></span><span class="pill" id="avState"></span></div>
                 </div>
                 <div class="stack" style="min-width:260px">
-                  <label for="avLink">Lien pour les étudiants</label>
-                  <div class="row"><input id="avLink" type="text" readonly class="grow"><button id="copyLink" class="small">Copier</button></div>
+                  <label for="avLink">Link for students</label>
+                  <div class="row"><input id="avLink" type="text" readonly class="grow"><button id="copyLink" class="small">Copy</button></div>
                 </div>
               </div>
               <div class="tabs" role="tablist">
                 <button data-tab="sessions" class="sel">Conversations</button>
-                <button data-tab="edit">Paramètres</button>
+                <button data-tab="edit">Settings</button>
               </div>
 
               <div id="tab-sessions">
                 <div class="row" style="margin-bottom:10px">
-                  <button id="refreshSessions" class="small">Actualiser</button>
-                  <a id="exportCsv" class="btn small" href="#">Exporter (CSV)</a>
+                  <button id="refreshSessions" class="small">Refresh</button>
+                  <a id="exportCsv" class="btn small" href="#">Export (CSV)</a>
                   <span class="muted" id="sessCount"></span>
                 </div>
                 <table id="sessTable"></table>
               </div>
 
               <div id="tab-edit" class="hidden stack">
-                <div class="grid2">
-                  <div><label for="f-title">Titre</label><input id="f-title" type="text"></div>
-                  <div class="grid2">
-                    <div><label for="f-level">Niveau (CECRL)</label><select id="f-level"></select></div>
+                <!-- 1. Basics -->
+                <section class="edit-sec">
+                  <h2>1 · Basics</h2>
+                  <div class="grid3">
+                    <div><label for="f-title">Title</label><input id="f-title" type="text"></div>
+                    <div><label for="f-level">Level (CEFR)</label><select id="f-level"></select></div>
                     <div><label for="f-format">Format</label><select id="f-format"></select></div>
                   </div>
-                </div>
-                <div class="grid2">
-                  <div><label for="f-aiRole">Rôle de l'IA</label><textarea id="f-aiRole"></textarea></div>
-                  <div><label for="f-studentRole">Rôle de l'étudiant</label><textarea id="f-studentRole"></textarea></div>
-                </div>
-                <div><label for="f-scenario">Situation / sujet <span class="hint">— ce que l'IA doit savoir (contexte, sujet du débat, structure de l'examen…)</span></label><textarea id="f-scenario" style="min-height:110px"></textarea></div>
-                <div class="grid2">
-                  <div><label for="f-studentInstructions">Consigne pour l'étudiant (français)</label><textarea id="f-studentInstructions"></textarea></div>
-                  <div><label for="f-studentInstructionsEn">Consigne en anglais <span class="hint">(facultatif)</span></label><textarea id="f-studentInstructionsEn"></textarea></div>
-                </div>
-                <div class="grid2">
-                  <div><label for="f-goals">Objectifs / structures visées <span class="hint">(un par ligne)</span></label><textarea id="f-goals"></textarea></div>
-                  <div><label for="f-aiBehavior">Consignes supplémentaires pour l'IA <span class="hint">(facultatif)</span></label><textarea id="f-aiBehavior" placeholder="ex. Insiste sur le passé composé. Fais une erreur de commande pour que l'étudiant réagisse."></textarea></div>
-                </div>
-                <div><label for="f-openingLine">Première phrase de l'IA <span class="hint">(vide = l'IA l'invente)</span></label><input id="f-openingLine" type="text"></div>
+                </section>
 
-                <div class="grid3">
-                  <div><label for="f-correction">Corrections pendant l'échange</label>
-                    <select id="f-correction">
-                      <option value="none">Aucune</option>
-                      <option value="recast">Reformulation implicite</option>
-                      <option value="explicit">Correction explicite (une à la fois)</option>
-                    </select></div>
-                  <div><label for="f-speechRate">Débit de la voix de l'IA : <span id="rateOut"></span></label>
-                    <input id="f-speechRate" type="range" min="0.5" max="1.3" step="0.05" style="width:100%">
-                    <button id="testVoice" class="small">🔊 Écouter</button></div>
-                  <div><label for="f-showAiText">Texte des répliques de l'IA</label>
-                    <select id="f-showAiText">
-                      <option value="always">Toujours affiché</option>
-                      <option value="on_request">Affiché sur demande</option>
-                      <option value="never">Jamais (compréhension orale pure)</option>
-                    </select></div>
-                </div>
-                <div class="grid3">
-                  <div><label for="f-minTurns">Échanges minimum</label><input id="f-minTurns" type="number" min="0" max="40"></div>
-                  <div><label for="f-maxTurns">Échanges maximum</label><input id="f-maxTurns" type="number" min="2" max="40"></div>
-                  <div><label for="f-timeLimitMin">Durée maximale (min)</label><input id="f-timeLimitMin" type="number" min="1" max="60"></div>
-                </div>
-                <div class="grid2">
-                  <div class="stack">
-                    <label class="check"><input type="checkbox" id="f-allowEnglishHelp"> Autoriser l'aide en anglais (traduction de la réplique, piste de réponse) — chaque demande est notée dans la transcription</label>
-                    <label class="check"><input type="checkbox" id="f-allowTyping"> Autoriser la réponse au clavier (pour les navigateurs sans reconnaissance vocale)</label>
+                <!-- 2. Character & scene -->
+                <section class="edit-sec">
+                  <h2>2 · Character &amp; scene</h2>
+                  <div class="persona-grid">
+                    <div>
+                      <div class="stage" id="pvStage" aria-label="Preview"></div>
+                      <div class="row" style="margin-top:8px">
+                        <span class="muted">Try:</span>
+                        <div class="seg" id="pvExpr"></div>
+                      </div>
+                      <div class="row" style="margin-top:6px">
+                        <button id="previewVoiceBtn" class="small">🔊 Hear this character</button>
+                        <span class="muted" id="previewVoiceOut"></span>
+                      </div>
+                    </div>
+                    <div class="stack">
+                      <div class="grid3">
+                        <div><label for="p-name">Name</label><input id="p-name" type="text" placeholder="Martine"></div>
+                        <div><label for="p-gender">Gender</label><select id="p-gender"><option value="female">Woman</option><option value="male">Man</option></select></div>
+                        <div><label for="p-age">Age</label><input id="p-age" type="number" min="6" max="99"></div>
+                      </div>
+                      <div class="grid2">
+                        <div><label for="p-role">Role / profession <span class="hint">(in French)</span></label><input id="p-role" type="text" placeholder="boulangère"></div>
+                        <div><label for="p-relationship">Relationship to the student</label><select id="p-relationship"></select></div>
+                      </div>
+                      <div class="grid3">
+                        <div><label for="p-seniority">Seniority</label><select id="p-seniority"></select></div>
+                        <div><label for="p-register">Addresses the student with</label><select id="p-register"><option value="auto">Automatic</option><option value="vous">vous</option><option value="tu">tu</option></select></div>
+                        <div><label for="p-variety">Variety of French</label><select id="p-variety"></select></div>
+                      </div>
+                      <div><label>Personality <span class="hint">(up to 4)</span></label><div class="chips pick" id="p-traits"></div></div>
+                      <details>
+                        <summary>Appearance</summary>
+                        <div class="grid3" style="margin-top:8px">
+                          <div><label for="a-skin">Skin tone</label><select id="a-skin"></select></div>
+                          <div><label for="a-hair">Hair</label><select id="a-hair"></select></div>
+                          <div><label for="a-hairColor">Hair colour</label><select id="a-hairColor"></select></div>
+                          <div><label for="a-facialHair">Facial hair</label><select id="a-facialHair"></select></div>
+                          <div><label for="a-outfit">Clothes</label><select id="a-outfit"></select></div>
+                          <div><label>&nbsp;</label><label class="check"><input type="checkbox" id="a-glasses"> Glasses</label></div>
+                        </div>
+                      </details>
+                      <div class="grid2">
+                        <div><label for="f-scene">Scene</label><select id="f-scene"></select></div>
+                        <div><label>&nbsp;</label><button id="propsDefault" class="small">Use the scene's sample board</button></div>
+                      </div>
+                      <details id="propsWrap">
+                        <summary>Information board in the scene <span class="hint">(menu, prices, timetable…; the AI sees it too)</span></summary>
+                        <div style="margin-top:8px"><label for="props-title">Board title</label><input id="props-title" type="text" placeholder="La carte"></div>
+                        <div id="propsRows" style="margin-top:8px"></div>
+                        <div class="row"><button id="propsAdd" class="small">+ Line</button><button id="propsClear" class="small">Remove board</button></div>
+                      </details>
+                    </div>
                   </div>
-                  <div class="stack">
-                    <label class="check"><input type="checkbox" id="f-recordAudio"> Enregistrer l'audio des réponses pour l'écouter ici (évaluer la prononciation)</label>
-                    <label class="check"><input type="checkbox" id="f-pronunciation"> Indications de l'IA sur la prononciation (prudentes, à vérifier à l'écoute)</label>
-                  </div>
-                </div>
-                <div><label for="f-feedbackToStudent">Ce que l'étudiant voit à la fin</label>
-                  <select id="f-feedbackToStudent">
-                    <option value="none">Rien (seulement « conversation enregistrée »)</option>
-                    <option value="comments">Commentaires et corrections, sans note</option>
-                    <option value="full">Commentaires, corrections et note proposée par l'IA</option>
-                  </select></div>
+                </section>
 
-                <div>
-                  <h2>Grille d'évaluation</h2>
-                  <p class="muted">L'IA propose une note par critère à partir de la transcription ; vous la validez ou la modifiez.</p>
-                  <div class="rubric-row muted"><small>Critère</small><small>Descripteur</small><small>Points</small><span></span></div>
+                <!-- 3. Avatar & voice -->
+                <section class="edit-sec">
+                  <h2>3 · Avatar &amp; voice</h2>
+                  <div class="grid3">
+                    <div>
+                      <label for="f-avatarMode">Partner on screen</label>
+                      <select id="f-avatarMode">
+                        <option value="illustrated">Illustrated character (free)</option>
+                        <option value="photoreal">Photoreal video avatar (LiveAvatar, paid)</option>
+                        <option value="none">Scene only, no character</option>
+                      </select>
+                      <p class="hint" id="avatarModeHint"></p>
+                    </div>
+                    <div>
+                      <label for="f-voiceEngine">Voice</label>
+                      <select id="f-voiceEngine">
+                        <option value="browser">Device voice (free)</option>
+                        <option value="elevenlabs">Realistic voice (ElevenLabs, paid)</option>
+                      </select>
+                      <p class="hint" id="voiceEngineHint"></p>
+                    </div>
+                    <div><label for="f-speechRate">Speaking speed: <span id="rateOut"></span></label>
+                      <input id="f-speechRate" type="range" min="0.5" max="1.3" step="0.05" style="width:100%"></div>
+                  </div>
+                  <div id="elevenBox" class="grid2 hidden">
+                    <div><label for="p-elevenVoice">ElevenLabs voice</label><select id="p-elevenVoice"><option value="">Automatic (matches gender and age)</option></select></div>
+                    <div><label>&nbsp;</label><button id="loadVoices" class="small">Load my ElevenLabs voices</button></div>
+                  </div>
+                  <div id="liveBox" class="grid2 hidden">
+                    <div><label for="p-liveAvatar">LiveAvatar avatar</label><select id="p-liveAvatar"><option value="">(choose)</option></select></div>
+                    <div><label for="p-liveVoice">LiveAvatar voice</label><select id="p-liveVoice"><option value="">The avatar's own voice</option></select></div>
+                    <div class="row"><button id="loadLive" class="small">Load LiveAvatar avatars</button><span class="muted" id="liveMsg"></span></div>
+                  </div>
+                </section>
+
+                <!-- 4. Situation -->
+                <section class="edit-sec">
+                  <h2>4 · Situation</h2>
+                  <div class="grid2">
+                    <div><label for="f-aiRole">The partner's role <span class="hint">(for the AI)</span></label><textarea id="f-aiRole"></textarea></div>
+                    <div><label for="f-studentRole">The student's role</label><textarea id="f-studentRole"></textarea></div>
+                  </div>
+                  <div><label for="f-scenario">Situation / topic <span class="hint">— what the AI needs to know (context, debate motion, exam structure…). Students don't see it.</span></label><textarea id="f-scenario" style="min-height:110px"></textarea></div>
+                  <div class="grid2">
+                    <div><label for="f-studentInstructionsEn">Task for students (English)</label><textarea id="f-studentInstructionsEn"></textarea></div>
+                    <div><label for="f-studentInstructions">Task in French <span class="hint">(optional)</span></label><textarea id="f-studentInstructions"></textarea></div>
+                  </div>
+                  <div class="grid2">
+                    <div><label for="f-goals">Goals shown to students <span class="hint">(one per line)</span></label><textarea id="f-goals"></textarea></div>
+                    <div><label for="f-aiBehavior">Extra instructions for the AI <span class="hint">(optional)</span></label><textarea id="f-aiBehavior" placeholder="e.g. Get one item of the order wrong so the student has to react."></textarea></div>
+                  </div>
+                  <div><label for="f-openingLine">The partner's first line <span class="hint">(in French; empty = the AI writes one)</span></label><input id="f-openingLine" type="text"></div>
+                </section>
+
+                <!-- 5. Focus -->
+                <section class="edit-sec">
+                  <h2>5 · Teaching focus</h2>
+                  <p class="muted">The partner creates natural chances to use these, and the feedback reports how the student did on each one.</p>
+                  <div class="row"><label class="check" style="margin:0"><input type="checkbox" id="showAllFocus"> Show every level</label></div>
+                  <div><label>Communication situations / functions <span class="hint">(up to 6)</span></label><div class="chips pick" id="focusFunctions"></div></div>
+                  <div><label>Grammar structures <span class="hint">(up to 6)</span></label><div class="chips pick" id="focusGrammar"></div></div>
+                  <div class="grid2">
+                    <div><label for="focus-vocabulary">Vocabulary field <span class="hint">(optional)</span></label><input id="focus-vocabulary" type="text" placeholder="e.g. food, prices, quantities"></div>
+                    <div><label for="focus-intensity">How hard to push</label>
+                      <select id="focus-intensity">
+                        <option value="light">Light: several natural opportunities</option>
+                        <option value="strong">Strong: an opportunity in almost every turn</option>
+                      </select></div>
+                  </div>
+                </section>
+
+                <!-- 6. Conversation -->
+                <section class="edit-sec">
+                  <h2>6 · Conversation</h2>
+                  <div class="grid3">
+                    <div><label for="f-correction">Corrections during the conversation</label>
+                      <select id="f-correction">
+                        <option value="none">None</option>
+                        <option value="recast">Implicit (the partner rephrases correctly)</option>
+                        <option value="explicit">Explicit (one short correction at a time)</option>
+                      </select></div>
+                    <div><label for="f-showAiText">Text of the partner's lines</label>
+                      <select id="f-showAiText">
+                        <option value="always">Always shown (subtitles)</option>
+                        <option value="on_request">Shown on request</option>
+                        <option value="never">Never (pure listening)</option>
+                      </select></div>
+                    <div class="grid3">
+                      <div><label for="f-minTurns">Min turns</label><input id="f-minTurns" type="number" min="0" max="40"></div>
+                      <div><label for="f-maxTurns">Max turns</label><input id="f-maxTurns" type="number" min="2" max="40"></div>
+                      <div><label for="f-timeLimitMin">Minutes</label><input id="f-timeLimitMin" type="number" min="1" max="60"></div>
+                    </div>
+                  </div>
+                  <div class="grid2">
+                    <div class="stack">
+                      <label class="check"><input type="checkbox" id="f-allowEnglishHelp"> Allow help in English (translation of the partner's line, hint for answering); each request is noted in the transcript</label>
+                      <label class="check"><input type="checkbox" id="f-allowTyping"> Allow typed answers (for browsers without speech recognition)</label>
+                      <label class="check"><input type="checkbox" id="f-oneAttempt"> One attempt per student number</label>
+                    </div>
+                    <div class="stack">
+                      <label class="check"><input type="checkbox" id="f-recordAudio"> Record students' answers so you can listen to them here (computers only; phones can't record during speech recognition)</label>
+                      <label class="check"><input type="checkbox" id="f-pronunciation"> AI notes on pronunciation (cautious; check by listening)</label>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- 7. Feedback & rubric -->
+                <section class="edit-sec">
+                  <h2>7 · Feedback &amp; rubric</h2>
+                  <div class="grid2">
+                    <div><label for="f-feedbackToStudent">What students see at the end</label>
+                      <select id="f-feedbackToStudent">
+                        <option value="none">Nothing (just "conversation saved")</option>
+                        <option value="comments">Comments, focus report and corrections, no marks</option>
+                        <option value="full">Everything, including the AI's suggested marks</option>
+                      </select></div>
+                    <div><label for="f-feedbackLanguage">Language of the feedback</label>
+                      <select id="f-feedbackLanguage">
+                        <option value="en">English (French examples and corrections)</option>
+                        <option value="fr">French</option>
+                      </select></div>
+                  </div>
+                  <p class="muted">The AI suggests a score per criterion from the transcript; you confirm or change it.</p>
+                  <div id="rubricWarn" class="notice hidden"></div>
+                  <div class="rubric-row muted"><small>Criterion</small><small>Descriptor</small><small>Points</small><span></span></div>
                   <div id="rubricRows"></div>
-                  <div class="row"><button id="addCrit" class="small">+ Critère</button><span class="muted" id="rubricTotal"></span></div>
-                </div>
+                  <div class="row"><button id="addCrit" class="small">+ Criterion</button><span class="muted" id="rubricTotal"></span></div>
+                </section>
 
                 <div id="saveMsg" class="notice hidden" role="status"></div>
-                <div class="row">
-                  <button id="saveBtn" class="primary">Enregistrer</button>
-                  <button id="toggleActive">Fermer l'activité</button>
-                  <button id="tryBtn">Essayer comme étudiant ↗</button>
+                <div class="row save-bar">
+                  <button id="saveBtn" class="primary">Save</button>
+                  <button id="toggleActive">Close the activity</button>
+                  <button id="tryBtn">Try it as a student ↗</button>
                   <span class="grow"></span>
-                  <button id="deleteAct" class="danger small">Supprimer l'activité et ses conversations</button>
+                  <button id="deleteAct" class="danger small">Delete the activity and its conversations</button>
                 </div>
               </div>
             </div>
@@ -145,33 +288,35 @@
 
           <div id="sessView" class="hidden">
             <div class="card">
-              <div class="row"><button id="backBtn" class="small">← Retour</button><h2 class="grow" id="svTitle" style="margin:0"></h2></div>
+              <div class="row"><button id="backBtn" class="small">← Back</button><h2 class="grow" id="svTitle" style="margin:0"></h2></div>
               <p class="muted" id="svMeta"></p>
             </div>
             <div class="grid2">
               <div class="card">
-                <h2>Transcription</h2>
-                <p class="muted"><small>Les passages <span class="lowconf">soulignés</span> ont été reconnus avec une confiance faible (prononciation ou bruit à vérifier).</small></p>
+                <h2>Transcript</h2>
+                <p class="muted"><small><span class="lowconf">Underlined</span> passages were recognised with low confidence (check pronunciation or noise).</small></p>
                 <div id="svTranscript" class="stack"></div>
               </div>
               <div>
                 <div class="card">
-                  <h2>Notation</h2>
+                  <h2>Grading</h2>
                   <div id="svEvalMeta" class="muted"></div>
                   <table id="svGrid"></table>
+                  <div class="row" style="margin-top:6px"><button id="svUseAi" class="small">Copy the AI's scores</button></div>
                   <div class="grid2" style="margin-top:10px">
-                    <div><label for="svFinal">Note finale</label><input id="svFinal" type="number" step="0.5" min="0"></div>
-                    <div><label>&nbsp;</label><button id="svUseSum" class="small">= somme des critères</button></div>
+                    <div><label for="svFinal">Final grade</label><input id="svFinal" type="number" step="0.5" min="0"></div>
+                    <div><label>&nbsp;</label><button id="svUseSum" class="small">= sum of your scores</button></div>
                   </div>
-                  <div style="margin-top:10px"><label for="svComment">Commentaire de l'enseignant</label><textarea id="svComment"></textarea></div>
+                  <div style="margin-top:10px"><label for="svComment">Teacher comment</label><textarea id="svComment"></textarea></div>
                   <div id="svSaveMsg" class="notice hidden" role="status"></div>
                   <div class="row" style="margin-top:10px">
-                    <button id="svSave" class="primary">Enregistrer la note</button>
-                    <button id="svReeval" class="small">Relancer l'évaluation IA</button>
+                    <button id="svSave" class="primary">Save grade</button>
+                    <button id="svReeval" class="small">Run the AI evaluation again</button>
                     <span class="grow"></span>
-                    <button id="svDelete" class="small danger">Supprimer</button>
+                    <button id="svDelete" class="small danger">Delete</button>
                   </div>
                 </div>
+                <div class="card" id="svFocus"></div>
                 <div class="card" id="svDetails"></div>
               </div>
             </div>

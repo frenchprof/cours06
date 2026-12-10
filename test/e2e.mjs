@@ -78,16 +78,26 @@ try {
   await t.fill("#pw", "wrong");
   await t.click("#loginBtn");
   await t.waitForSelector("#loginError:not(.hidden)");
-  check("wrong teacher password is refused", (await t.textContent("#loginError")).includes("incorrect"));
+  check("wrong teacher password is refused", (await t.textContent("#loginError")).includes("Wrong"));
   await t.fill("#pw", PW);
   await t.click("#loginBtn");
   await t.waitForSelector("#app:not(.hidden)");
   const presetCount = await t.locator("#presetSel option").count();
-  check("presets are listed", presetCount >= 7, `${presetCount - 1} presets`);
-  await t.selectOption("#presetSel", { label: "A1 · Au café" });
+  check("presets are listed", presetCount >= 15, `${presetCount - 1} presets`);
+  await t.selectOption("#presetSel", { label: "A1 · At the café (Julien)" });
   await t.click("#newBtn");
   await t.waitForSelector("#tab-edit:not(.hidden)");
-  check("preset loads into the editor", (await t.inputValue("#f-title")) === "Au café");
+  check("preset loads into the editor", (await t.inputValue("#f-title")) === "At the café");
+  check("persona loads into the editor", (await t.inputValue("#p-name")) === "Julien" && (await t.inputValue("#p-gender")) === "male");
+  await t.waitForSelector("#pvStage .av-layer svg");
+  check("editor shows the character in the scene", (await t.getAttribute("#pvStage", "data-scene")) === "cafe");
+  check("focus chips preselected", (await t.locator("#focusGrammar .chip.on").count()) === 3 && (await t.locator("#focusFunctions .chip.on").count()) === 3);
+  // Change the character: name, glasses, an extra trait and an extra grammar focus.
+  await t.fill("#p-name", "Julien Petit");
+  await t.click("#tab-edit details summary >> text=Appearance");
+  await t.check("#a-glasses");
+  await t.click("#p-traits .chip >> text=Humorous");
+  await t.click("#focusGrammar .chip >> text=Negation");
   await t.fill("#f-minTurns", "2");
   await t.fill("#f-maxTurns", "6");
   await t.check("#f-recordAudio");
@@ -95,7 +105,14 @@ try {
   await t.selectOption("#f-feedbackToStudent", "full");
   await t.click("#saveBtn");
   await t.waitForSelector("#saveMsg:not(.hidden)");
-  check("activity saves", (await t.textContent("#saveMsg")).includes("Enregistré"));
+  check("activity saves", (await t.textContent("#saveMsg")).includes("Saved"));
+  const saved = await t.evaluate(async (pw) => {
+    const code = document.querySelector("#avCode").textContent.trim();
+    const r = await fetch(`/api/teacher/activities/${code}`, { headers: { authorization: `Bearer ${pw}` } });
+    return (await r.json()).activity;
+  }, PW);
+  check("persona and focus saved", saved.persona.name === "Julien Petit" && saved.persona.appearance.glasses && saved.persona.traits.includes("humorous") && saved.focus.grammar.includes("negation"),
+    JSON.stringify({ n: saved.persona.name, t: saved.persona.traits, g: saved.focus.grammar }));
   const code = (await t.textContent("#avCode")).trim();
   const link = await t.inputValue("#avLink");
   check("student link shows code", link.endsWith(`?a=${code}`), link);
@@ -113,7 +130,12 @@ try {
   await s.fill("#sid", "A0123456X");
   await s.click("#joinBtn");
   await s.waitForSelector("#brief:not(.hidden)");
-  check("briefing shows instructions", (await s.textContent("#bInstr")).includes("café"));
+  check("briefing shows English instructions", (await s.textContent("#bInstrEn")).includes("café in Paris"));
+  await s.waitForSelector("#briefStage .av-layer svg");
+  check("briefing shows the character in the café", (await s.getAttribute("#briefStage", "data-scene")) === "cafe");
+  check("briefing shows the menu board", (await s.textContent("#briefStage")).includes("Croque-monsieur"));
+  check("briefing shows today's focus", (await s.textContent("#bFocus")).includes("Negation"));
+  check("persona line", (await s.textContent("#briefPersona")).includes("Julien Petit"));
   check("no browser warning on Chrome", await s.locator("#browserWarn").isHidden());
   check("start disabled before consent", await s.isDisabled("#startBtn"));
   await s.click("#testSpeaker");
@@ -121,16 +143,19 @@ try {
   await s.click("#testMic");
   await s.waitForTimeout(400);
   await s.click("#testMic");
-  await s.waitForFunction(() => document.querySelector("#micTestOut").textContent.includes("Entendu"));
+  await s.waitForFunction(() => document.querySelector("#micTestOut").textContent.includes("Heard"));
   check("microphone test shows recognised words", (await s.textContent("#micTestOut")).includes("Mei Ling"));
   await s.screenshot({ path: `${OUT}student-brief.png`, fullPage: true });
   await s.check("#consent");
   await s.click("#startBtn");
   await s.waitForSelector("#convo:not(.hidden)");
   await s.waitForSelector(".bubble.ai");
-  check("AI opening line shown", (await s.textContent(".bubble.ai")).includes("Bienvenue"));
+  check("AI opening line shown", (await s.textContent(".bubble.ai")).includes("Vous avez choisi"));
+  await s.waitForSelector("#stage .av-layer svg");
+  check("conversation stage shows the avatar", true);
+  check("opening expression applied", (await s.getAttribute("#stage", "data-expression")) === "smile");
   const spoken0 = await s.evaluate(() => window.__spoken.map((x) => x.text).join(" | "));
-  check("AI opening line is spoken", spoken0.includes("Bienvenue"), spoken0.slice(-80));
+  check("AI opening line is spoken", spoken0.includes("Vous avez choisi"), spoken0.slice(-80));
   const rate = await s.evaluate(() => window.__spoken.at(-1).rate);
   check("teacher's speech rate applied", Math.abs(rate - 0.75) < 0.01, String(rate));
 
@@ -140,14 +165,15 @@ try {
     await s.evaluate((l) => window.__utterances.push(l), line);
     await s.click("#micBtn");
     await s.waitForSelector("#micBtn.listening");
-    await s.waitForTimeout(350);
+    await s.waitForTimeout(i === 0 ? 1500 : 350); // speak a little longer once, for a real audio clip
     await s.click("#micBtn");
     await s.waitForFunction((n) => document.querySelectorAll(".bubble.ai").length >= n + 2, i);
     if (i === 0) {
       await s.click("#slowerBtn");
       await s.waitForTimeout(100);
       const r2 = await s.evaluate(() => window.__spoken.at(-1).rate);
-      check("'Plus lentement' slows the voice", r2 < 0.6, String(r2));
+      check("'Slower' slows the voice", r2 < 0.6, String(r2));
+      check("expression follows the AI's tag", (await s.getAttribute("#stage", "data-expression")) === "smile");
       await s.screenshot({ path: `${OUT}student-convo-desktop.png` });
     }
   }
@@ -156,13 +182,15 @@ try {
   await s.waitForSelector("#done:not(.hidden)", { timeout: 15000 });
   await s.waitForFunction(() => document.querySelector("#feedback").children.length > 0, null, { timeout: 30000 });
   const fb = await s.textContent("#feedback");
-  check("feedback shown with score (full mode)", fb.includes("Total proposé") && fb.includes("Corrections"));
+  check("feedback shown with score (full mode)", fb.includes("Suggested total") && fb.includes("Corrections"));
+  check("feedback has the focus report", fb.includes("Today's focus") && fb.includes("Negation") && fb.includes("correct"));
+  check("feedback has politeness notes", fb.includes("Politeness"));
   await s.screenshot({ path: `${OUT}student-feedback.png`, fullPage: true });
   const dl = s.waitForEvent("download");
   await s.click("#downloadBtn");
   const file = await dl;
   const txt = fs.readFileSync(await file.path(), "utf8");
-  check("transcript download contains the turns", txt.includes("croissant") && txt.includes("IA :"));
+  check("transcript download contains the turns", txt.includes("croissant") && txt.includes("Julien Petit:"));
 
   // ------------------------------------------------------------ teacher reviews and grades
   await t.click('.tabs button[data-tab="sessions"]');
@@ -173,12 +201,13 @@ try {
   await t.waitForSelector("#sessView:not(.hidden)");
   const tr = await t.textContent("#svTranscript");
   check("teacher sees full transcript", lines.every((l) => tr.includes(l)));
-  check("teacher sees recognition confidence", tr.includes("confiance 83"));
+  check("teacher sees recognition confidence", tr.includes("confidence 83"));
+  check("teacher sees the Slower press", tr.includes("slower"));
   check("teacher sees alternatives", tr.includes("bis"));
-  const audioButtons = await t.locator("#svTranscript button", { hasText: "Écouter" }).count();
+  const audioButtons = await t.locator("#svTranscript button", { hasText: "Listen" }).count();
   check("audio recordings available", audioButtons === 3, `${audioButtons} clips`);
   if (audioButtons) {
-    await t.locator("#svTranscript button", { hasText: "Écouter" }).first().click();
+    await t.locator("#svTranscript button", { hasText: "Listen" }).first().click();
     await t.waitForSelector("#svTranscript audio");
     const playable = await t.evaluate(async () => {
       const a = document.querySelector("#svTranscript audio");
@@ -187,21 +216,23 @@ try {
     check("audio clip has data", playable > 500, `${playable} bytes`);
   }
   const inputs = t.locator("#svGrid input");
-  check("score inputs prefilled from AI proposal", (await inputs.first().inputValue()) !== "");
+  check("score inputs are empty until the teacher decides", (await inputs.first().inputValue()) === "" && (await inputs.first().getAttribute("placeholder")) !== "");
+  check("focus report for the teacher", (await t.textContent("#svFocus")).includes("Negation"));
+  await t.click("#svUseAi");
   await inputs.first().fill("4.5");
   await t.click("#svUseSum");
   const finalVal = await t.inputValue("#svFinal");
-  await t.fill("#svComment", "Très bonne interaction, attention aux nombres.");
+  await t.fill("#svComment", "Very good interaction; watch the numbers.");
   await t.click("#svSave");
   await t.waitForSelector("#svSaveMsg:not(.hidden)");
-  check("teacher grade saved", (await t.textContent("#svSaveMsg")).includes("enregistrée"), `final ${finalVal}`);
+  check("teacher grade saved", (await t.textContent("#svSaveMsg")).includes("Grade saved"), `final ${finalVal}`);
   await t.screenshot({ path: `${OUT}teacher-review.png`, fullPage: true });
   await t.click("#backBtn");
   await t.waitForSelector("#actView:not(.hidden)");
   const dl2 = t.waitForEvent("download");
   await t.click("#exportCsv");
   const csv = fs.readFileSync(await (await dl2).path(), "utf8");
-  check("CSV export contains final grade and comment", csv.includes("Tan Mei Ling") && csv.includes(finalVal) && csv.includes("attention aux nombres"));
+  check("CSV export contains final grade and comment", csv.includes("Tan Mei Ling") && csv.includes(finalVal) && csv.includes("watch the numbers"));
 
   // ------------------------------------------------------------ student on a phone
   const phone = await browser.newContext({ ...devices["iPhone 13"] });
@@ -230,7 +261,7 @@ try {
   // reload mid-conversation → resume
   await m.reload();
   await m.waitForSelector("#joinError:not(.hidden)");
-  check("phone: reload offers to resume", (await m.textContent("#joinError")).includes("Reprendre"));
+  check("phone: reload offers to resume", (await m.textContent("#joinError")).includes("Resume"));
   await m.click("#joinError button.primary");
   await m.waitForSelector("#convo:not(.hidden)");
   check("phone: resumed transcript", (await m.locator(".bubble.me").count()) === 1);
@@ -257,7 +288,7 @@ try {
   // ------------------------------------------------------------ closed activity
   await t.click('.tabs button[data-tab="edit"]');
   await t.click("#toggleActive");
-  await t.waitForFunction(() => document.querySelector("#avState").textContent === "fermée");
+  await t.waitForFunction(() => document.querySelector("#avState").textContent === "closed");
   const closed = await (await fetch(`${BASE}/api/activity/${code}`)).status;
   check("closed activity rejects students", closed === 404);
 } catch (e) {

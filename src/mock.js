@@ -12,16 +12,18 @@ const LINES = [
 
 export function mockReply(activity, transcript, note) {
   const n = transcript.filter((m) => m.role === "student").length;
-  if (n === 0) return "Bonjour ! On commence ? Présente-toi, s'il te plaît.";
+  if (n === 0) return "[smile] Bonjour ! On commence ? Présente-toi, s'il te plaît.";
   const last = transcript[transcript.length - 1];
   if (last && last.role === "student" && !last.text.trim()) {
-    return "Pardon, je n'ai pas bien compris. Tu peux répéter ?";
+    return "[concerned] Pardon, je n'ai pas bien compris. Tu peux répéter ?";
   }
-  if (note && /last turn/i.test(note)) return "Merci beaucoup pour cette conversation. Au revoir et bonne journée ! [FIN]";
+  if (note && /last turn/i.test(note)) return "[smile] Merci beaucoup pour cette conversation. Au revoir et bonne journée ! [FIN]";
+  if (note && /Do not end the conversation yet: the student has not spoken enough/.test(note)) return "[smile] Avant de partir, dis-moi : qu'est-ce que tu fais ce week-end ?";
   if (last && /au revoir/i.test(last.text) && n >= (activity.minTurns || 0)) {
-    return "Au revoir, à bientôt ! [FIN]";
+    return "[smile] Au revoir, à bientôt ! [FIN]";
   }
-  return LINES[(n - 1) % LINES.length];
+  const tags = ["smile", "surprised", "neutral", "smile", "skeptical", "surprised"];
+  return `[${tags[(n - 1) % tags.length]}] ${LINES[(n - 1) % LINES.length]}`;
 }
 
 export function mockHelp(kind, line) {
@@ -38,19 +40,28 @@ export function mockEvaluation(activity, transcript) {
   for (const c of activity.rubric) {
     criteria[c.id] = {
       score: Math.round(c.max * (0.4 + 0.5 * ratio) * 2) / 2,
-      justification: `(Évaluation de test) ${student.length} tours, ${words} mots.`,
+      justification: `(Test evaluation) ${student.length} turns, ${words} words.`,
       evidence: student.slice(0, 2).map((m) => m.text.slice(0, 80)),
     };
   }
+  const focusGrammar = {};
+  for (const id of activity.focus?.grammar || []) {
+    focusGrammar[id] = { attempts: 2, correct: 1, examples: student.slice(0, 1).map((m) => ({ quote: m.text.slice(0, 60), ok: true, correction: "" })), comment: "(test) Used once correctly." };
+  }
+  const focusFunctions = {};
+  for (const id of activity.focus?.functions || []) focusFunctions[id] = { achieved: "partly", evidence: "(test)" };
   return {
     criteria,
-    strengths: ["Vous avez participé à l'échange du début à la fin."],
-    improvements: ["Développez davantage vos réponses avec des exemples."],
-    errors: student.length ? [{ quote: student[0].text.slice(0, 60), correction: "(test)", explanation: "Exemple de correction générée en mode test.", category: "autre" }] : [],
-    pronunciation_notes: "Mode test : aucune analyse réelle.",
-    comment_student: "Ceci est un commentaire de test. Bravo pour ta participation !",
-    comment_teacher: "Évaluation générée en mode test (MOCK_AI=1), sans appel à l'IA.",
-    reliability: "faible",
-    reliability_reason: "Mode test.",
+    focus_grammar: focusGrammar,
+    focus_functions: focusFunctions,
+    intercultural_notes: "(test) Greeted politely before ordering.",
+    strengths: ["You took part in the exchange from start to finish."],
+    improvements: ["Develop your answers with examples."],
+    errors: student.length ? [{ quote: student[0].text.slice(0, 60), correction: "(test)", explanation: "Sample correction generated in test mode.", category: "other" }] : [],
+    pronunciation_notes: "Test mode: no real analysis.",
+    comment_student: "This is a test comment. Well done for taking part!",
+    comment_teacher: "Evaluation generated in test mode (MOCK_AI=1), without calling the AI.",
+    reliability: "low",
+    reliability_reason: "Test mode.",
   };
 }
