@@ -56,3 +56,28 @@ CREATE TABLE IF NOT EXISTS counters (
   n       INTEGER NOT NULL DEFAULT 0,
   expires INTEGER NOT NULL
 );
+
+-- Whole-conversation recording (one MediaRecorder run per session, uploaded in timeslice chunks).
+-- Index of chunks; `data` holds the bytes when no R2 bucket is bound (D1 fallback), NULL when the
+-- bytes are in R2 under rec/<session_id>/<seq zero-padded to 5>.
+CREATE TABLE IF NOT EXISTS recording_chunks (
+  session_id  TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
+  mime        TEXT NOT NULL,
+  bytes       INTEGER NOT NULL,
+  data        BLOB,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (session_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS recording_meta (
+  session_id    TEXT PRIMARY KEY,
+  mime          TEXT NOT NULL DEFAULT '',
+  partner_audio TEXT NOT NULL DEFAULT 'mic-only',  -- mixed | mic-only
+  started_at    INTEGER NOT NULL,                  -- ms timestamp of the first chunk
+  duration_ms   INTEGER,                           -- sent by the client when it stops
+  finalized     INTEGER NOT NULL DEFAULT 0,
+  marks         TEXT NOT NULL DEFAULT '{}',        -- JSON {aiLineIndex: recStartMs}
+  run_id        TEXT NOT NULL DEFAULT '',          -- the one recorder run accepted for this session
+  resumed       INTEGER NOT NULL DEFAULT 0         -- 1 if the student reloaded and resumed (rest not recorded)
+);

@@ -1,7 +1,8 @@
-import { support, browserInfo, Listener, frenchVoices, getMic, releaseMic, onVoicesChanged, canRecordWhileListening } from "/speech.js";
+import { support, browserInfo, Listener, frenchVoices, getMic, releaseMic, holdMic, onVoicesChanged, canRecordWhileListening } from "/speech.js";
 import { createAvatar, describePersona } from "/avatar.js";
 import { renderScene, SCENES } from "/scenes.js";
-import { VoiceOut } from "/voice.js";
+import { VoiceOut, setRecordingTap, voiceAudioContext } from "/voice.js";
+import { ConversationRecorder } from "/recorder.js";
 
 const $ = (id) => document.getElementById(id);
 const show = (id) => {
@@ -65,6 +66,14 @@ const st = {
   events: [],       // repeat / slower presses since the last turn
   micTested: false,
   inflight: null,   // promise of the turn being sent
+  // Hands-free turn-taking
+  paused: false,    // the student paused automatic listening
+  heard: false,     // some text was recognised in the current turn
+  listenAt: 0,      // when listening started in this turn
+  quietNoticed: false,
+  listenSoon: null, // timer that starts listening after the partner speaks
+  autoTimer: null,  // end-of-turn detector
+  draft: null,      // an answer heard before the student left the page, not sent yet
 };
 
 // Stage (scene + avatar + voice)
@@ -72,7 +81,11 @@ const stage = { scene: null, avatar: null, voice: null, live: null, briefScene: 
 let voiceName = localStorage.getItem("oralfle.voice") || "";
 
 const listener = new Listener({
-  onInterim: (t) => { $("interim").textContent = t || "…"; },
+  onInterim: (t) => {
+    $("interim").textContent = t || "…";
+    if (t && recState.rec && recState.heardAt === null) recState.heardAt = recState.rec.elapsedMs();
+    if (st.listening && !!t !== st.heard) { st.heard = !!t; updateMic(); }
+  },
   onError: (code, partial) => onListenError(code, partial),
 });
 
@@ -95,11 +108,23 @@ function onListenError(code, partial) {
     return;
   }
   st.listening = false;
+  stopAutoTimer();
+  // Hands-free: don't restart by itself after a real error; the student taps the mic to try again.
+  if (auto() && code !== "time-limit") st.paused = true;
   stage.avatar?.setState("idle");
   if (code === "time-limit") {
+    recState.endAt = recState.rec ? recState.rec.elapsedMs() : null;
     listener.stop().then((r) => {
       if (r?.text) sendTurn({ text: r.text, confidence: r.confidence, alternatives: r.alternatives, audio: r.audio, typed: false, turnId: uuid() });
+      else {
+        // Silent for the whole time: nothing to send; hands-free listens again, tap mode waits for a tap.
+        recState.endAt = null;
+        $("interim").textContent = "";
+        updateMic();
+        if (auto()) scheduleListen();
+      }
     });
+    updateMic();
     return;
   }
   updateMic();
@@ -180,9 +205,15 @@ async function renderBrief(a) {
   );
   $("bFocusWrap").classList.toggle("hidden", !f.functions.length && !f.grammar.length);
   $("bLimits").textContent = `Up to ${a.timeLimitMin} min · speak at least ${a.minTurns} times (at most ${a.maxTurns}).`;
+  $("bHowTo").replaceChildren(...(a.turnTaking === "tap" || !support.recognition
+    ? ["Tap the microphone to speak, tap again to send. On a computer you can also press ", el("span", { class: "kbd" }, "Space"), "."]
+    : [el("strong", {}, "Hands-free: "), "just talk, no need to click. When your partner stops speaking, the microphone turns on by itself; when you stop talking for a moment, your answer is sent. ",
+      "Need to think? Press “Pause” or “More time”. Use headphones, so the microphone doesn't hear your partner's voice."]));
   $("bRubric").replaceChildren(...a.rubric.map((c) => el("li", {}, el("strong", {}, `${c.name} (/${c.max}) `), c.description || "")));
   const recording = a.recordAudio && canRecordWhileListening();
-  $("bAudioNote").textContent = recording ? ", the audio recording of your answers" : "";
+  const recordsAll = wantsRecording(a);
+  $("bAudioNote").textContent = recordsAll ? ", the recording of the whole conversation" : recording ? ", the audio recording of your answers" : "";
+  $("bRecNote").classList.toggle("hidden", !recordsAll);
   $("bVoiceNote").textContent = a.avatarMode === "photoreal"
     ? "; the partner's lines are turned into video by HeyGen LiveAvatar"
     : a.voiceEngine === "elevenlabs" ? "; the partner's lines are turned into speech by ElevenLabs" : "";
@@ -208,6 +239,7 @@ async function renderBrief(a) {
   }
   if (b.ios && !b.safari) warn.push("On iPhone/iPad, speech recognition works best in Safari.");
   if (b.brave || b.opera) warn.push("Brave and Opera often block speech recognition. If the microphone test fails, use Chrome, Edge or Safari.");
+  if (a.recordConversation && !recordsAll && support.recognition) warn.push("Your teacher asked to record the whole conversation, but this device or browser cannot record it while recognising speech: only the text will be saved. Use a computer with Chrome or Edge if you can.");
   if (a.recordAudio && !canRecordWhileListening()) warn.push("Your teacher asked for audio recordings, but phones cannot record and recognise speech at the same time: only the text of your answers will be saved. Use a computer if you can.");
   await initVoice(a);
   if (st.forceText) {
@@ -329,9 +361,14 @@ $("startBtn").addEventListener("click", async () => {
     $("typeInput").value = "";
     setError("convoError", "");
     sessionStorage.setItem(STORE, JSON.stringify({ id: r.sessionId }));
+    // Whole-conversation recording: started from this click (so audio may start), on the same mic stream
+    // as recognition. It runs alongside the stage setup; the opening line waits for it (a few seconds at most).
+    const recReady = startRecording();
     await enterConversation();
+    await Promise.race([recReady, new Promise((res) => setTimeout(res, 4000))]);
+    if (stage.live?.audioStream) recState.rec?.addPartnerSource(stage.live.audioStream);
     setExpression(r.expression || "smile");
-    say(r.opening);
+    say(r.opening, undefined, 0); // hands-free: listening starts when the opening line ends
   } catch (e) {
     setError("startError", e.message);
     $("startBtn").disabled = false;
@@ -362,6 +399,7 @@ async function buildStage() {
       const { connectLiveAvatar } = await import("/liveavatar.js");
       live.classList.remove("hidden");
       stage.live = await connectLiveAvatar(live, info, {
+        onAudioTrack: (stream) => recState.rec?.addPartnerSource(stream),
         onState: (s) => {
           if (s === "ended" || s === "error") {
             // The video stopped (time limit or network): carry on with the illustrated avatar.
@@ -396,7 +434,10 @@ async function enterConversation() {
   $("translateBtn").classList.toggle("hidden", !a.allowEnglishHelp);
   $("hintBtn").classList.toggle("hidden", !a.allowEnglishHelp);
   $("typeWrap").classList.toggle("hidden", !a.allowTyping);
-  $("micBtn").parentElement.classList.toggle("hidden", !canSpeak());
+  $("micBtn").closest(".micwrap").classList.toggle("hidden", !canSpeak());
+  $("autoControls").classList.toggle("hidden", !auto());
+  st.paused = false;
+  setMoreTime(moreTime);
   show("convo");
   clearInterval(st.timer);
   st.timer = setInterval(tick, 1000);
@@ -461,32 +502,62 @@ function setExpression(e) {
 
 function updateMic() {
   const btn = $("micBtn");
+  const hf = auto();
+  const speaking = !!stage.voice?.speaking;
   btn.classList.toggle("listening", st.listening);
+  btn.classList.toggle("paused", hf && st.paused && !st.listening);
   btn.disabled = st.busy || st.ended || st.starting;
-  btn.setAttribute("aria-label", st.listening ? "Send my answer" : "Speak");
-  $("cancelBtn").classList.toggle("hidden", !st.listening);
-  $("typeSend").disabled = st.busy || st.ended || st.listening;
+  btn.setAttribute("aria-label", st.listening ? (hf ? "Send my answer now" : "Send my answer")
+    : hf && speaking ? "Interrupt and speak" : hf && st.paused ? "Resume" : "Speak");
+  $("cancelBtn").classList.toggle("hidden", !st.listening || (hf && !st.heard));
+  $("typeSend").disabled = st.busy || st.ended || (st.listening && !auto());
   $("endBtn").disabled = st.busy || st.ended;
+  const pause = $("pauseBtn");
+  pause.textContent = st.paused ? "▶ Resume" : "⏸ Pause";
+  pause.disabled = st.ended || st.starting;
   const noVoice = st.forceText;
+  // Hands-free: the help buttons work while listening until the student starts answering.
+  const listenBlocks = st.listening && (!hf || st.heard);
   for (const id of ["repeatBtn", "slowerBtn", "translateBtn", "hintBtn"]) {
-    if (!$(id).classList.contains("hidden")) $(id).disabled = st.busy || st.listening || st.ended || (/repeat|slower/.test(id) && noVoice);
+    if (!$(id).classList.contains("hidden")) $(id).disabled = st.busy || listenBlocks || st.starting || st.ended || (/repeat|slower/.test(id) && noVoice);
+  }
+  const label = $("micLabel");
+  if (!label.classList.contains("sending")) {
+    label.textContent = !hf || st.ended || st.busy ? ""
+      : st.listening ? (st.heard ? "Tap to send now" : "")
+      : speaking ? "Tap to interrupt" : "";
   }
   const name = st.activity?.persona?.name || "Your partner";
   if (st.ended) setStatus("The conversation is over.");
-  else if (st.listening) setStatus("Listening… Tap again to send.");
+  else if (st.listening && hf) {
+    setStatus(st.quietNoticed && !st.heard ? "Take your time — speak when you're ready, or tap Pause."
+      : "Listening… just speak. Your answer is sent when you pause.");
+  } else if (st.listening) setStatus("Listening… Tap again to send.");
   else if (st.busy) setStatus(`${name} is thinking…`);
-  else if (stage.voice?.speaking) setStatus(`${name} is speaking… (tap the microphone to interrupt)`);
+  else if (speaking) setStatus(`${name} is speaking… (tap the microphone to interrupt)`);
+  else if (hf && st.paused) setStatus("Paused. Tap the microphone when you're ready.");
+  else if (hf && document.activeElement === $("typeInput")) setStatus("Your turn! Type your answer, or click outside the box to speak.");
+  else if (hf) setStatus("Your turn! Just speak.");
   else setStatus(canSpeak() ? "Your turn! Tap the microphone to speak." : "Your turn! Type your answer.");
-  if (!stage.voice?.speaking) stage.avatar?.setState(st.listening ? "listening" : st.busy ? "thinking" : "idle");
+  if (!speaking) stage.avatar?.setState(st.listening ? "listening" : st.busy ? "thinking" : "idle");
 }
 
-async function say(text, rate) {
+let sayToken = 0;
+// aiIndex: for a new AI line (0 = opening, N = reply to turn N), marks where it starts in the recording.
+async function say(text, rate, aiIndex) {
+  const my = ++sayToken;
   showSubtitle(text);
-  if (st.forceText || !stage.voice) { updateMic(); return; }
+  const mark = markAiLineSoon(aiIndex);
+  if (st.forceText || !stage.voice) { flushAiMark(mark); updateMic(); scheduleListen(); return; }
+  // The realistic voice marks the line when its audio starts (recording tap); other voices start right away.
+  if (stage.voice.engine !== "elevenlabs") flushAiMark(mark);
   const p = stage.voice.speak(text, rate || st.activity.speechRate);
   updateMic();
   await p;
+  flushAiMark(mark);
   updateMic();
+  // Hands-free: the student's turn starts when the partner has finished speaking.
+  if (my === sayToken) scheduleListen();
 }
 
 $("micBtn").addEventListener("click", toggleMic);
@@ -502,49 +573,263 @@ async function toggleMic() {
   if (st.busy || st.ended || st.starting) return;
   setError("convoError", "");
   if (!st.listening) {
-    stage.voice?.stop();
-    $("interim").textContent = "…";
-    st.listening = true;
-    st.starting = true;
-    updateMic();
-    try {
-      await listener.start({ record: st.activity.recordAudio });
-    } catch {
-      st.listening = false;
-      setError("convoError", "Speech recognition could not start.");
-    }
-    st.starting = false;
-    if (!listener.active) st.listening = false;
-    updateMic();
+    // Hands-free: this also resumes after a pause, or interrupts the partner.
+    st.paused = false;
+    await startListening();
     return;
   }
+  if (auto() && !listener.currentText()) {
+    setStatus("I haven't heard anything yet — just speak.");
+    return;
+  }
+  await endTurn();
+}
+
+async function startListening() {
+  if (st.listening || st.busy || st.ended || st.starting) return;
+  clearTimeout(st.listenSoon);
+  dropDraft();
+  stage.voice?.stop();
+  $("interim").textContent = "…";
+  st.listening = true;
+  st.starting = true;
+  st.heard = false;
+  st.quietNoticed = false;
+  st.listenAt = Date.now();
+  recState.listenAt = recState.rec ? recState.rec.elapsedMs() : null;
+  recState.heardAt = null;
+  updateMic();
+  try {
+    await listener.start({ record: st.activity.recordAudio, meter: auto() });
+  } catch {
+    st.listening = false;
+    if (auto()) st.paused = true;
+    setError("convoError", "Speech recognition could not start.");
+  }
+  st.starting = false;
+  if (!listener.active) st.listening = false;
+  if (st.listening && auto()) startAutoTimer();
+  updateMic();
+}
+
+// Ends the student's turn and sends what was heard.
+async function endTurn() {
+  if (!st.listening || st.busy) return;
   st.listening = false;
   st.busy = true;
+  stopAutoTimer();
   updateMic();
   setStatus("Transcribing…");
+  recState.endAt = recState.rec ? recState.rec.elapsedMs() : null;
   const r = await listener.stop();
   st.busy = false;
   $("interim").textContent = "";
   if (!r || !r.text) {
     updateMic();
-    setStatus("I didn't hear anything. Tap the microphone and speak a little louder.");
+    if (auto()) scheduleListen();
+    else setStatus("I didn't hear anything. Tap the microphone and speak a little louder.");
     return;
   }
   await sendTurn({ text: r.text, confidence: r.confidence, alternatives: r.alternatives, audio: r.audio, typed: false, turnId: uuid() });
 }
 
-$("cancelBtn").addEventListener("click", async () => {
+// Stops listening and throws away what was heard.
+async function stopListening() {
+  clearTimeout(st.listenSoon);
+  if (!st.listening) return;
   st.listening = false;
+  st.heard = false;
+  stopAutoTimer();
   await listener.stop({ discard: true });
   $("interim").textContent = "";
+}
+
+// ---------------------------------------------------------------- hands-free turn-taking
+
+function auto() { return !!st.activity && st.activity.turnTaking !== "tap" && canSpeak(); }
+
+let moreTime = localStorage.getItem("oralfle.moreTime") === "1";
+function setMoreTime(on) {
+  moreTime = on;
+  localStorage.setItem("oralfle.moreTime", on ? "1" : "0");
+  $("moreTimeBtn").setAttribute("aria-pressed", String(on));
+}
+$("moreTimeBtn").addEventListener("click", () => setMoreTime(!moreTime));
+
+function canAutoListen() {
+  return auto() && !st.paused && !st.listening && !st.busy && !st.ended && !st.starting && !st.pending && !finishing
+    && !stage.voice?.speaking && !document.hidden && !$("convo").classList.contains("hidden")
+    // The student is typing: don't open the mic under their keyboard.
+    && document.activeElement !== $("typeInput") && !$("typeInput").value.trim();
+}
+
+// Starts listening shortly after the partner stops speaking (never while it speaks).
+function scheduleListen(delay = 300) {
+  clearTimeout(st.listenSoon);
+  if (!auto()) return;
+  st.listenSoon = setTimeout(() => { if (canAutoListen()) startListening(); }, delay);
+}
+
+// How long a silence ends the turn: the teacher's pause, longer after very short answers
+// (learners pause and say "euh"), longer if the student asked for more time.
+function pauseNeededMs(text) {
+  const words = text.split(/\s+/).filter(Boolean).length;
+  return (st.activity.pauseSec || 1.8) * 1000 + (words <= 2 ? 1000 : 0) + (moreTime ? 1500 : 0)
+    + (listener.pendingInterim ? 300 : 0);
+}
+
+function startAutoTimer() {
+  stopAutoTimer();
+  st.autoTimer = setInterval(autoTick, 100);
+}
+function stopAutoTimer() {
+  clearInterval(st.autoTimer);
+  st.autoTimer = null;
+  setCountdown(0);
+}
+
+function setCountdown(p) {
+  const ring = $("micRing");
+  const on = p > 0;
+  ring.classList.toggle("counting", on);
+  ring.style.setProperty("--p", String(Math.min(1, p)));
+  const label = $("micLabel");
+  if (on !== label.classList.contains("sending")) {
+    label.classList.toggle("sending", on);
+    if (on) label.textContent = "Sending…";
+    else updateMic();
+  }
+}
+
+const ANDROID = !!browserInfo().android;
+const ANDROID_IDLE_MS = 15000;
+function autoTick() {
+  if (!st.listening || st.starting || st.busy || !auto()) return;
+  const now = Date.now();
+  const text = listener.currentText();
+  if (!text) {
+    setCountdown(0);
+    // Android restarts recognition every few seconds of silence (often with a system beep):
+    // after a long silence, pause and let the student tap the mic when ready.
+    if (ANDROID && now - st.listenAt > ANDROID_IDLE_MS) {
+      st.paused = true;
+      stopListening().then(updateMic);
+      return;
+    }
+    if (!st.quietNoticed && now - st.listenAt > 20000) { st.quietNoticed = true; updateMic(); }
+    return;
+  }
+  // Silence = no new words recognised AND (where we can hear the mic) nothing audible.
+  let last = Math.max(listener.lastHeardAt || 0, st.listenAt);
+  const m = listener.meter;
+  // The mic level only extends a pause for a few seconds without new words, so background noise
+  // (a fan, a TV) cannot hold the turn open forever.
+  if (m?.ready) last = Math.max(last, Math.min(m.loud ? now : m.lastLoudAt, last + 4000));
+  const need = pauseNeededMs(text);
+  const left = need - (now - last);
+  if (left <= 0) { endTurn(); return; }
+  const span = Math.min(1500, need * 0.6); // the visible countdown, over the last part of the pause
+  setCountdown(left <= span ? 1 - left / span : 0);
+}
+
+$("pauseBtn").addEventListener("click", async () => {
+  if (st.paused) { st.paused = false; setError("convoError", ""); if (canAutoListen()) await startListening(); else updateMic(); return; }
+  st.paused = true;
+  await stopListening();
   updateMic();
+});
+
+// Hands-free: repeat/slower/translate/hint pause listening (nothing has been said yet), then listening resumes.
+async function pauseForHelp() {
+  if (!st.listening) return true;
+  if (listener.currentText() || st.starting) return false;
+  await stopListening();
+  return true;
+}
+
+document.addEventListener("visibilitychange", async () => {
+  if (!auto() || $("convo").classList.contains("hidden") || st.ended) return;
+  if (document.hidden) {
+    clearTimeout(st.listenSoon);
+    if (st.listening && !st.starting) {
+      // Mid-answer (looking up a word, a notification): keep what was heard and let the student decide on return.
+      if (listener.currentText()) await holdDraft();
+      else { await stopListening(); updateMic(); }
+    }
+  } else if (!st.draft) scheduleListen();
+});
+
+// Stops listening but keeps what was heard (not sent): the student sends it or starts again.
+async function holdDraft() {
+  if (!st.listening || st.busy) return;
+  st.listening = false;
+  st.busy = true;
+  stopAutoTimer();
+  recState.endAt = recState.rec ? recState.rec.elapsedMs() : null;
+  const r = await listener.stop();
+  st.busy = false;
+  st.heard = false;
+  st.paused = true;
+  $("interim").textContent = "";
+  if (r?.text) {
+    const turn = { text: r.text, confidence: r.confidence, alternatives: r.alternatives, audio: r.audio, typed: false, turnId: uuid() };
+    st.draft = turn;
+    const box = $("convoError");
+    box.replaceChildren(
+      el("span", {}, `You left the page while answering. What was heard: “${r.text.slice(0, 80)}${r.text.length > 80 ? "…" : ""}” `),
+      el("button", { class: "small", type: "button", onclick: () => {
+        if (st.draft !== turn || st.busy || st.ended) return;
+        st.draft = null; st.paused = false; setError("convoError", ""); sendTurn(turn);
+      } }, "Send it"), " ",
+      el("button", { class: "small", type: "button", onclick: () => {
+        if (st.draft !== turn) return;
+        dropDraft(); st.paused = false; setError("convoError", ""); startListening();
+      } }, "Start my answer again"));
+    box.classList.remove("hidden");
+  } else recState.endAt = null;
+  updateMic();
+}
+function dropDraft() {
+  if (!st.draft) return;
+  st.draft = null;
+  recState.endAt = null;
+}
+
+$("cancelBtn").addEventListener("click", async () => {
+  await stopListening();
+  updateMic();
+  if (auto()) { st.paused = false; await startListening(); }
 });
 
 $("typeSend").addEventListener("click", sendTyped);
 $("typeInput").addEventListener("keydown", (e) => { if (e.key === "Enter") sendTyped(); });
-function sendTyped() {
+// Hands-free: typing pauses listening (what was already heard goes into the box).
+$("typeInput").addEventListener("focus", async () => {
+  if (!auto() || st.ended) return;
+  st.paused = true;
+  clearTimeout(st.listenSoon);
+  if (st.listening && !st.starting) {
+    const heard = listener.currentText();
+    await stopListening();
+    if (heard && !$("typeInput").value.trim()) $("typeInput").value = heard;
+  }
+  updateMic();
+});
+$("typeInput").addEventListener("blur", () => {
+  // Left the box after sending a typed answer: hands-free listening carries on.
+  if (auto() && !st.paused && !st.ended) scheduleListen();
+});
+async function sendTyped() {
   const t = $("typeInput").value.trim();
-  if (!t || st.busy || st.ended) return;
+  if (!t || st.busy || st.ended || st.starting) return;
+  // The mic reopened while the student was typing: the typed answer wins.
+  if (st.listening) {
+    if (!auto()) return;
+    await stopListening(); updateMic();
+  }
+  if (st.busy || st.ended) return;
+  dropDraft();
+  st.paused = false;
   $("typeInput").value = "";
   sendTurn({ text: t, typed: true, turnId: uuid() });
 }
@@ -560,13 +845,14 @@ async function doSendTurn(turn, retry) {
   if (!retry) {
     turn.bubble = addBubble("student", turn.text);
     st.transcript.push({ role: "student", text: turn.text });
+    turn.recAt = takeRecAt(turn.typed);
   }
   updateMic();
   const events = st.events.splice(0);
   try {
     const r = await api(`/api/sessions/${st.sessionId}/turn`, {
       method: "POST",
-      body: JSON.stringify({ text: turn.text, turnId: turn.turnId, confidence: turn.confidence ?? undefined, alternatives: turn.alternatives, typed: turn.typed, events }),
+      body: JSON.stringify({ text: turn.text, turnId: turn.turnId, confidence: turn.confidence ?? undefined, alternatives: turn.alternatives, typed: turn.typed, events, recAt: turn.recAt || undefined }),
     });
     st.pending = null;
     st.turns = r.turn;
@@ -580,10 +866,10 @@ async function doSendTurn(turn, retry) {
     if (r.ended) {
       st.ended = true;
       updateMic();
-      await say(r.reply);
+      await say(r.reply, undefined, r.turn);
       finish();
     } else {
-      say(r.reply);
+      say(r.reply, undefined, r.turn);
     }
   } catch (e) {
     st.busy = false;
@@ -602,6 +888,7 @@ async function doSendTurn(turn, retry) {
       }
       st.pending = null;
       setError("convoError", e.message);
+      scheduleListen();
       return;
     }
     st.pending = turn;
@@ -627,16 +914,17 @@ async function doUpload(blob, turn) {
 }
 
 function lastAi() { return [...st.transcript].reverse().find((m) => m.role === "ai"); }
-$("repeatBtn").addEventListener("click", () => {
+$("repeatBtn").addEventListener("click", async () => {
   const last = lastAi();
-  if (last) { st.events.push("repeat"); say(last.text); }
+  if (last && await pauseForHelp()) { st.events.push("repeat"); say(last.text); }
 });
-$("slowerBtn").addEventListener("click", () => {
+$("slowerBtn").addEventListener("click", async () => {
   const last = lastAi();
-  if (last) { st.events.push("slower"); say(last.text, Math.max(0.5, st.activity.speechRate * 0.7)); }
+  if (last && await pauseForHelp()) { st.events.push("slower"); say(last.text, Math.max(0.5, st.activity.speechRate * 0.7)); }
 });
 async function help(kind) {
   if (st.busy || st.ended) return;
+  if (!(await pauseForHelp())) return;
   st.busy = true;
   updateMic();
   try {
@@ -647,6 +935,7 @@ async function help(kind) {
   } finally {
     st.busy = false;
     updateMic();
+    scheduleListen(600);
   }
 }
 $("translateBtn").addEventListener("click", () => help("translate"));
@@ -670,6 +959,104 @@ $("endBtn").addEventListener("click", () => {
 window.addEventListener("pagehide", () => {
   if (stage.live && st.sessionId) navigator.sendBeacon?.(`/api/sessions/${st.sessionId}/liveavatar/stop`);
 });
+// Best effort: upload what the recorder still holds if the tab is closed.
+window.addEventListener("pagehide", () => { try { recState.rec?.flushOnPageHide(); } catch { /* ignore */ } });
+
+// ---------------------------------------------------------------- whole-conversation recording
+//
+// One recording per session (see public/recorder.js): mic + partner voice, uploaded in chunks while the
+// conversation goes on. Desktop only (phones cannot record and recognise speech at the same time).
+// After a page reload the recording is NOT restarted: a second recorder run cannot be joined to the first
+// one, so the server accepts a single run per session and the teacher hears the part before the reload.
+// Recording problems never interrupt the conversation.
+
+const recState = {
+  rec: null,        // the ConversationRecorder while recording
+  held: false,      // we hold the mic stream open (recognition releases it every turn)
+  listenAt: null,   // recording positions (ms) for the current student turn
+  heardAt: null,
+  endAt: null,
+  partnerAt: null,  // when the AI line before this turn started
+  marked: new Set(),
+  pendingMark: null,
+};
+
+function wantsRecording(a) {
+  return !!a?.recordConversation && support.recognition && canRecordWhileListening() && ConversationRecorder.isSupported();
+}
+
+async function startRecording() {
+  if (!wantsRecording(st.activity) || !st.sessionId || recState.rec) return;
+  Object.assign(recState, { listenAt: null, heardAt: null, endAt: null, partnerAt: null, marked: new Set(), pendingMark: null });
+  const rec = new ConversationRecorder({
+    sessionId: st.sessionId, runId: uuid(), audioContext: voiceAudioContext(), timesliceMs: 5000,
+    onError: (e) => console.warn("Conversation recording:", e?.message || e),
+  });
+  recState.rec = rec;
+  try {
+    const stream = await getMic();
+    if (recState.rec !== rec) return;
+    if (!recState.held) { holdMic(true); recState.held = true; }
+    await rec.start(stream);
+    if (recState.rec !== rec) { rec.stop(); return; }
+    // The photoreal avatar may have connected while the recorder was starting.
+    if (stage.live?.audioStream) rec.addPartnerSource(stage.live.audioStream);
+    // Realistic voice lines: add their audio to the recording, and mark the line when it starts playing.
+    setRecordingTap((src) => {
+      rec.addPartnerSource(src);
+      const m = recState.pendingMark;
+      if (m && !m.sent) { m.at = rec.elapsedMs(); flushAiMark(m); }
+    });
+    $("cRec").classList.remove("hidden");
+  } catch (e) {
+    console.warn("Conversation recording could not start:", e?.message || e);
+    if (recState.rec === rec) recState.rec = null;
+    if (recState.held) { recState.held = false; holdMic(false); }
+    $("cRec").classList.add("hidden");
+  }
+}
+
+// Stops recording and waits (at most timeoutMs) for the last chunks to upload. Never rejects.
+async function stopRecording(timeoutMs = 8000) {
+  const rec = recState.rec;
+  recState.rec = null;
+  setRecordingTap(null);
+  $("cRec").classList.add("hidden");
+  try {
+    if (rec) await Promise.race([rec.stop(), new Promise((r) => setTimeout(r, timeoutMs))]);
+  } catch { /* ignore */ }
+  if (recState.held) { recState.held = false; holdMic(false); }
+}
+
+function markAiLineSoon(index) {
+  const rec = recState.rec;
+  if (!rec || typeof index !== "number" || recState.marked.has(index)) return null;
+  recState.marked.add(index);
+  const m = { index, at: rec.elapsedMs(), sent: false };
+  recState.pendingMark = m;
+  return m;
+}
+function flushAiMark(m) {
+  if (!m || m.sent) return;
+  m.sent = true;
+  recState.partnerAt = m.at;
+  if (recState.pendingMark === m) recState.pendingMark = null;
+  try { recState.rec?.markAiLine(m.index, m.at); } catch { /* ignore */ }
+}
+
+// Where this student turn is in the recording. Recognition reports words a little after they are said.
+function takeRecAt(typed) {
+  if (!recState.rec) return null;
+  const out = {};
+  if (recState.partnerAt !== null) out.partnerStartMs = recState.partnerAt;
+  if (!typed && recState.listenAt !== null) {
+    const end = recState.endAt ?? recState.rec.elapsedMs();
+    out.studentStartMs = recState.heardAt !== null ? Math.max(recState.listenAt, recState.heardAt - 1500) : recState.listenAt;
+    out.studentEndMs = Math.max(out.studentStartMs, end);
+  }
+  recState.endAt = null;
+  return Object.keys(out).length ? out : null;
+}
 
 // ---------------------------------------------------------------- end
 
@@ -679,17 +1066,22 @@ async function finish() {
   finishing = true;
   st.ended = true;
   clearInterval(st.timer);
+  clearTimeout(st.listenSoon);
+  stopAutoTimer();
   if (st.listening) { st.listening = false; await listener.stop({ discard: true }); }
-  releaseMic();
   stage.voice?.stop();
   // Let a turn being sent finish, so the last answer is included in the feedback.
   if (st.inflight) await Promise.race([st.inflight, new Promise((r) => setTimeout(r, 30000))]);
+  // The whole-conversation recording stops now (before the partner's video goes) and uploads its last part.
+  const recDone = stopRecording(8000);
   if (stage.live) { try { await stage.live.disconnect(); } catch { /* ignore */ } stage.live = null; }
   show("done");
   $("feedback").replaceChildren();
   $("doneMsg").replaceChildren(el("span", { class: "spinner" }), " Preparing your feedback… (this can take a minute or two)");
   // Let the last audio clip finish uploading (at most 15 s).
   await Promise.race([Promise.allSettled([...uploads]), new Promise((r) => setTimeout(r, 15000))]);
+  await recDone;
+  releaseMic();
   await requestFeedback();
 }
 
@@ -829,6 +1221,14 @@ $("againBtn").addEventListener("click", async () => {
           setExpression(s.expression || "neutral");
           setStatus("Conversation resumed. Your turn!");
           if (last) showSubtitle(last.text);
+          if (wantsRecording(s.activity)) {
+            // One recording per session: it is not restarted after a reload (see "whole-conversation recording").
+            fetch(`/api/sessions/${s.sessionId}/recording/resumed`, { method: "POST" }).catch(() => {});
+            const n = $("convoNotice");
+            n.textContent = "The recording stopped when the page was reloaded: your teacher will hear the conversation up to that point, and read the rest.";
+            n.classList.remove("hidden");
+          }
+          scheduleListen(800);
         },
       }, "Resume"),
       " ",

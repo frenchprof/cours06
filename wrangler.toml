@@ -15,6 +15,12 @@ database_name = "oral-fle"
 # Replace with the id printed by: npx wrangler d1 create oral-fle
 database_id = "00000000-0000-0000-0000-000000000000"
 
+# Optional: whole-conversation recordings in R2 (create it with: npx wrangler r2 bucket create oral-fle-recordings).
+# Without this binding, recordings are stored in D1 instead (smaller chunks; fine for a few classes).
+[[r2_buckets]]
+binding = "RECORDINGS"
+bucket_name = "oral-fle-recordings"
+
 # Daily clean-up of data older than RETENTION_DAYS (03:17 UTC).
 [triggers]
 crons = ["17 3 * * *"]

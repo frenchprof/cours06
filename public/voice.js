@@ -67,6 +67,21 @@ if (typeof document !== "undefined") {
   for (const t of ["touchend", "click", "keydown"]) document.addEventListener(t, gesture, true);
 }
 
+// ---------------------------------------------------------------- recording tap (whole-conversation recorder)
+
+// The partner's realistic voice can also be fed to a recorder. setRecordingTap(fn) registers fn(source), called
+// each time a line starts playing, with source = the AudioNode carrying the line (in voiceAudioContext()), or the
+// HTMLAudioElement when WebAudio is unavailable. The node is disconnected when the line ends, which also detaches
+// anything the tap connected to it. Browser speechSynthesis cannot be captured: no call is made for it.
+let recordingTap = null;
+export function setRecordingTap(fn) { recordingTap = typeof fn === "function" ? fn : null; }
+/** The AudioContext realistic voices play in (created on demand); give it to the recorder so no bridging is needed. */
+export function voiceAudioContext() { return audioContext(); }
+function feedTap(source) {
+  if (!recordingTap || !source) return;
+  try { recordingTap(source); } catch (e) { console.error(e); }
+}
+
 async function ensureRunning(c, waitMs = 400) {
   if (!c) return false;
   if (c.state === "running") return true;
@@ -477,6 +492,7 @@ export class VoiceOut {
       src.onended = () => end(false);
       try { src.start(); } catch (e) { done = true; try { src.disconnect(); an.disconnect(); } catch { /* ignore */ } this._abortPlay = null; reject(e); return; }
       this._soundStarted(my);
+      feedTap(an);
       this._startMeter(an, c, my);
       // safety: never hang much longer than the audio (e.g. context suspended by a phone call)
       safety = setTimeout(() => end(true), (buffer.duration + 2) * 1000);
@@ -525,6 +541,7 @@ export class VoiceOut {
       audio.play().then(() => {
         if (done || my !== this._token) return;
         this._soundStarted(my);
+        feedTap(an || audio);
         if (an) this._startMeter(an, c, my);
         else { const tl = buildTimeline(text, rate); this._startSynthetic(my, () => audio.currentTime, () => tl); }
       }, (e) => finish(e || new Error("Audio playback was blocked.")));

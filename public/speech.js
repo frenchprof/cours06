@@ -185,7 +185,12 @@ export async function getMic() {
   });
   return micStream;
 }
+// While something holds the mic (the whole-conversation recorder), releaseMic() keeps the stream open,
+// so recognition can stop and start each turn without cutting the recording.
+let micHolds = 0;
+export function holdMic(on) { micHolds = Math.max(0, micHolds + (on ? 1 : -1)); }
 export function releaseMic() {
+  if (micHolds) return;
   if (micStream) micStream.getTracks().forEach((t) => t.stop());
   micStream = null;
 }
@@ -200,12 +205,76 @@ export function canRecordWhileListening() {
   return support.recorder && !browserInfo().mobile;
 }
 
+// ---------------------------------------------------------------- mic level (hands-free end of turn)
+
+let levelCtx = null;
+function levelContext() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!levelCtx || levelCtx.state === "closed") levelCtx = new AC();
+  if (levelCtx.state === "suspended") levelCtx.resume().catch(() => {});
+  return levelCtx;
+}
+
+// Watches the microphone level to tell whether the student is audibly speaking.
+// The noise floor is calibrated over the first ~300 ms, then follows the room slowly.
+// lastLoudAt is the last time the level was clearly above the floor.
+export class MicLevel {
+  constructor(stream) {
+    const ctx = levelContext();
+    if (!ctx) throw new Error("no-webaudio");
+    this.ctx = ctx;
+    this.src = ctx.createMediaStreamSource(stream);
+    this.an = ctx.createAnalyser();
+    this.an.fftSize = 1024;
+    this.src.connect(this.an);
+    this.buf = new Float32Array(this.an.fftSize);
+    this.t0 = Date.now();
+    this.cal = [];
+    this.floor = null;
+    this.level = 0;
+    this.loud = false;
+    this.lastLoudAt = 0;
+    this.timer = setInterval(() => this.sample(), 50);
+  }
+
+  // True once calibrated and the audio graph is actually running.
+  get ready() { return this.floor !== null && this.ctx.state === "running"; }
+
+  sample() {
+    if (this.ctx.state !== "running") return;
+    this.an.getFloatTimeDomainData(this.buf);
+    let sum = 0;
+    for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
+    const rms = Math.sqrt(sum / this.buf.length);
+    this.level = rms;
+    const now = Date.now();
+    if (this.floor === null) {
+      this.cal.push(rms);
+      if (now - this.t0 < 300) return;
+      // A low percentile, so speech during calibration does not raise the floor much.
+      const s = [...this.cal].sort((a, b) => a - b);
+      this.floor = Math.max(0.0005, s[Math.floor(s.length * 0.2)] || 0);
+    }
+    const threshold = Math.max(this.floor * 3, this.floor + 0.008);
+    this.loud = rms > threshold;
+    if (this.loud) this.lastLoudAt = now;
+    else this.floor += (rms - this.floor) * (rms < this.floor ? 0.1 : 0.01);
+  }
+
+  destroy() {
+    clearInterval(this.timer);
+    try { this.src.disconnect(); } catch { /* ignore */ }
+  }
+}
+
 const FATAL = new Set(["not-allowed", "service-not-allowed", "audio-capture", "network", "language-not-supported"]);
 const MAX_LISTEN_MS = 5 * 60 * 1000;
 
 // ---------------------------------------------------------------- recognition
 
-// Push-to-talk: start() when the student taps, stop() when they tap again.
+// start() begins listening, stop() ends the turn (push-to-talk, or hands-free when the
+// page decides the student has finished: see lastHeardAt, pendingInterim and meter).
 // Resolves stop() with { text, confidence, alternatives, audio }.
 // onError(code, partialText) is called on a fatal error, with what was heard so far.
 export class Listener {
@@ -220,28 +289,42 @@ export class Listener {
     this.audioChunks = [];
   }
 
-  async start({ record = false } = {}) {
+  // record: keep an audio clip of the answer; meter: watch the mic level (computers only).
+  async start({ record = false, meter = false } = {}) {
     if (!SR) throw new Error("no-recognition");
+    // Each start/stop is a new run: a start waits for a stop still in progress (otherwise the old stop
+    // would finish afterwards and kill the new recogniser), and gives up if stop() is called meanwhile.
+    const run = this._run = (this._run || 0) + 1;
+    if (this._stopping) {
+      await this._stopping.catch(() => {});
+      if (run !== this._run) return;
+    }
     if (this.active) return;
     this.active = true;
     this.segments = [];
     this.audioChunks = [];
     this._killRecorder();
     this.startedAt = Date.now();
+    this.lastHeardAt = 0; // last time the recognised text changed
     const b = browserInfo();
     // Chrome on Android repeats earlier results in continuous mode; use one-shot mode and restart.
     this.continuous = !b.android;
 
-    if (record && canRecordWhileListening()) {
+    if ((record || meter) && canRecordWhileListening()) {
       try {
         const stream = await getMic();
         if (!this.active) { releaseMic(); return; } // stopped while waiting for permission
-        const mime = pickMime();
-        const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
-        const chunksArr = this.audioChunks = [];
-        recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunksArr.push(e.data); };
-        recorder.start(1000);
-        this.recorder = recorder;
+        if (meter) {
+          try { this.meter = new MicLevel(stream); } catch { this.meter = null; }
+        }
+        if (record) {
+          const mime = pickMime();
+          const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
+          const chunksArr = this.audioChunks = [];
+          recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunksArr.push(e.data); };
+          recorder.start(1000);
+          this.recorder = recorder;
+        }
       } catch (e) {
         console.warn("recording unavailable", e);
         this.recorder = null;
@@ -253,6 +336,7 @@ export class Listener {
   }
 
   _killRecorder() {
+    this._killMeter();
     if (this.recorder) {
       const r = this.recorder;
       r.ondataavailable = null;
@@ -288,8 +372,12 @@ export class Listener {
           alts = Array.from(r).map((a) => a.transcript.trim());
         } else interim += r[0].transcript;
       }
+      // Only new words count as activity (not the same words being finalised).
+      const words = (x) => `${x.text} ${x.interim}`.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, " ").trim();
+      const before = words(seg);
       seg.text = finals.join(" ");
       seg.interim = interim.trim();
+      if (words(seg) !== before) this.lastHeardAt = Date.now();
       seg.confidence = confN ? confSum / confN : 0;
       seg.alts = alts;
       this.onInterim(this.currentText());
@@ -313,6 +401,7 @@ export class Listener {
         if (Date.now() - this.startedAt < MAX_LISTEN_MS) {
           try { this._startRecognition(); } catch { /* ignore */ }
         } else {
+          this.active = false; // nothing is running any more: stop() need not wait for onend
           this.onError("time-limit", this.currentText());
         }
       } else if (this._resolveStop) {
@@ -328,12 +417,31 @@ export class Listener {
     }
   }
 
+  _killMeter() {
+    if (this.meter) { this.meter.destroy(); this.meter = null; }
+  }
+
+  // True while the recogniser holds words it has not finalised yet (the student may be mid-word).
+  get pendingInterim() { return this.segments.some((s) => s.interim); }
+
   currentText() {
     return this.segments.map((s) => [s.text, s.interim].filter(Boolean).join(" ")).filter(Boolean)
       .join(" ").replace(/\s+/g, " ").trim();
   }
 
-  async stop({ discard = false } = {}) {
+  stop(opts) {
+    this._run = (this._run || 0) + 1;
+    const prev = this._stopping;
+    const p = (async () => {
+      if (prev) await prev.catch(() => {});
+      return this._stop(opts);
+    })();
+    this._stopping = p;
+    p.catch(() => {}).finally(() => { if (this._stopping === p) this._stopping = null; });
+    return p;
+  }
+
+  async _stop({ discard = false } = {}) {
     const wasActive = this.active;
     this.active = false;
     this.onState("idle");
@@ -348,6 +456,7 @@ export class Listener {
     }
     const text = this.currentText();
     this.rec = null;
+    this._killMeter();
     let audio = null;
     if (this.recorder) {
       const r = this.recorder;

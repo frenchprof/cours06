@@ -166,7 +166,7 @@ function switchTab(t) {
 const FIELDS = ["title", "level", "format", "scene", "aiRole", "studentRole", "scenario", "studentInstructions", "studentInstructionsEn",
   "aiBehavior", "openingLine", "correction", "speechRate", "showAiText", "minTurns", "maxTurns", "timeLimitMin", "feedbackToStudent",
   "feedbackLanguage", "avatarMode", "voiceEngine"];
-const CHECKS = ["allowEnglishHelp", "allowTyping", "recordAudio", "pronunciation", "oneAttempt"];
+const CHECKS = ["allowEnglishHelp", "allowTyping", "recordAudio", "recordConversation", "pronunciation", "oneAttempt"];
 const SKIN = [[1, "1 · Very light"], [2, "2 · Light"], [3, "3 · Medium"], [4, "4 · Tan / olive"], [5, "5 · Brown"], [6, "6 · Dark brown"]];
 const LABELS = {
   hair: { short: "Short", medium: "Medium", long: "Long", curly: "Curly", coily: "Coily / afro", bun: "Bun", braids: "Braids", bald: "Bald", headscarf: "Headscarf" },
@@ -231,11 +231,26 @@ function renderFocus() {
 $("showAllFocus").addEventListener("change", renderFocus);
 $("f-level").addEventListener("change", renderFocus);
 
+// Hands-free turn-taking: the default pause follows the level unless the teacher changed it.
+const PAUSE_BY_LEVEL = { A1: 2.5, A2: 2.2, B1: 1.8, B2: 1.5, C1: 1.3 };
+let lastLevel = "";
+function updateTurnTaking() { $("f-pauseSec").disabled = $("f-turnTaking").value === "tap"; }
+$("f-turnTaking").addEventListener("change", updateTurnTaking);
+$("f-level").addEventListener("change", () => {
+  const lvl = $("f-level").value;
+  if (Number($("f-pauseSec").value) === PAUSE_BY_LEVEL[lastLevel]) $("f-pauseSec").value = PAUSE_BY_LEVEL[lvl] ?? 1.8;
+  lastLevel = lvl;
+});
+
 function fillForm(a) {
   for (const f of FIELDS) $(`f-${f}`).value = a[f] ?? "";
   for (const f of CHECKS) $(`f-${f}`).checked = !!a[f];
   $("f-goals").value = (a.goals || []).join("\n");
   $("rateOut").textContent = a.speechRate;
+  $("f-turnTaking").value = a.turnTaking === "tap" ? "tap" : "auto";
+  $("f-pauseSec").value = a.pauseSec ?? PAUSE_BY_LEVEL[a.level] ?? 1.8;
+  lastLevel = a.level;
+  updateTurnTaking();
   const p = a.persona;
   for (const k of ["name", "gender", "age", "role", "relationship", "seniority", "register", "variety"]) $(`p-${k}`).value = p[k] ?? "";
   for (const k of ["skin", "hair", "hairColor", "facialHair", "outfit"]) $(`a-${k}`).value = p.appearance[k];
@@ -415,6 +430,8 @@ function readForm() {
   for (const f of FIELDS) a[f] = $(`f-${f}`).value;
   for (const f of CHECKS) a[f] = $(`f-${f}`).checked;
   for (const f of ["speechRate", "minTurns", "maxTurns", "timeLimitMin"]) a[f] = Number(a[f]);
+  a.turnTaking = $("f-turnTaking").value;
+  a.pauseSec = $("f-pauseSec").value === "" ? undefined : Number($("f-pauseSec").value);
   a.goals = $("f-goals").value.split("\n").map((s) => s.trim()).filter(Boolean);
   a.persona = readPersona();
   a.props = readProps();
@@ -520,7 +537,7 @@ function renderSession() {
   box.replaceChildren();
   let turn = 0;
   for (const m of s.transcript) {
-    if (m.role === "ai") box.append(el("div", { class: "bubble ai" }, el("span", { class: "who" }, `Partner${m.expression && m.expression !== "neutral" ? ` · ${m.expression}` : ""}`), m.text));
+    if (m.role === "ai") box.append(el("div", { class: "bubble ai" }, el("span", { class: "who" }, `Partner${m.expression && m.expression !== "neutral" ? ` · ${m.expression}` : ""}`), m.text, recLink(m)));
     else if (m.role === "help") box.append(el("div", { class: "bubble help" }, el("span", { class: "who" }, m.kind === "hint" ? "Help requested (hint)" : "Help requested (translation)"), m.text));
     else if (m.role === "event") box.append(el("div", { class: "event-line muted" }, el("small", {}, `↺ ${m.text.replace(/^student /, "Student ")}`)));
     else if (m.role === "student") {
@@ -533,7 +550,7 @@ function renderSession() {
       if (activity?.recordAudio && !m.typed && !audioTurns.has(turn)) meta.push("no recording");
       const b = el("div", { class: "bubble me" },
         el("span", { class: "who" }, `Student · ${turn}${meta.length ? ` · ${meta.join(" · ")}` : ""}`),
-        el("span", { class: low ? "lowconf" : "" }, m.text || "(nothing heard)"));
+        el("span", { class: low ? "lowconf" : "" }, m.text || "(nothing heard)"), recLink(m));
       if (m.alternatives?.length) b.append(el("br"), el("small", { class: "muted" }, `other possible transcriptions: ${m.alternatives.join(" / ")}`));
       if (audioTurns.has(turn)) {
         const t = turn;
@@ -542,6 +559,8 @@ function renderSession() {
       box.append(b);
     }
   }
+
+  renderRecording();
 
   // grading grid: AI scores come from the evaluation itself (the rubric may have changed since)
   const ev = s.ai_evaluation;
@@ -623,6 +642,116 @@ $("svUseAi").addEventListener("click", () => {
   sumScores();
 });
 
+// ---------------------------------------------------------------- whole-conversation recording
+
+const REC = { url: "", audio: null, ready: null, sid: "" };
+const fmtClock = (ms) => {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
+function stopRecPlayer() {
+  try { REC.audio?.pause(); } catch { /* ignore */ }
+  if (REC.url) URL.revokeObjectURL(REC.url);
+  Object.assign(REC, { url: "", audio: null, ready: null, sid: "" });
+}
+$("backBtn").addEventListener("click", stopRecPlayer);
+
+// "▶ 2:31" next to a transcript line that has a position in the recording.
+function recLink(m) {
+  if (typeof m.recStart !== "number" || !S.session?.recording) return null;
+  return el("button", { class: "small reclink", type: "button", style: "margin-left:.4em;padding:1px 7px;font-size:.8em", title: "Play the recording from here", onclick: () => seekRecording(m.recStart) }, `▶ ${fmtClock(m.recStart)}`);
+}
+
+async function seekRecording(ms) {
+  if (!REC.ready) return;
+  const a = await REC.ready;
+  if (!a) return;
+  const d = Number.isFinite(a.duration) ? a.duration : Infinity;
+  a.currentTime = Math.min(Math.max(0, ms / 1000 - 0.3), Math.max(0, d - 0.2));
+  a.play().catch(() => {});
+  $("svRecording").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// MediaRecorder WebM files have no duration in their header, so Chrome cannot seek them: jumping far past the end
+// makes it scan the file and report the real duration, after which seeking works.
+function fixDuration(a) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      a.removeEventListener("durationchange", onDur);
+      clearTimeout(timer);
+      try { a.currentTime = 0; } catch { /* ignore */ }
+      resolve(a);
+    };
+    const onDur = () => { if (Number.isFinite(a.duration) && a.duration > 0) finish(); };
+    const timer = setTimeout(finish, 15000);
+    const go = () => {
+      if (Number.isFinite(a.duration) && a.duration > 0) return finish();
+      a.addEventListener("durationchange", onDur);
+      try { a.currentTime = 1e101; } catch { finish(); }
+    };
+    if (a.readyState >= 1) go(); else a.addEventListener("loadedmetadata", go, { once: true });
+    a.addEventListener("error", finish, { once: true });
+  });
+}
+
+function renderRecording() {
+  const { session: s, recording: rec, activity } = S.session;
+  const card = $("svRecording"), body = $("svRecBody");
+  if (REC.sid !== s.id) stopRecPlayer();
+  card.classList.toggle("hidden", !rec && !activity?.recordConversation);
+  if (!rec) {
+    body.replaceChildren(el("p", { class: "muted" }, s.status === "active"
+      ? "No recording yet (the conversation may still be in progress)."
+      : "No recording was made for this conversation (phone or browser that cannot record, microphone refused, or recording was turned on later)."));
+    return;
+  }
+  const info = [`${(rec.bytes / 1e6).toFixed(1)} MB`];
+  if (rec.durationMs) info.unshift(fmtClock(rec.durationMs));
+  if (rec.resumed) info.push("stops where the student reloaded the page (the rest was not recorded)");
+  else if (!rec.finalized) info.push(s.status === "active" ? "still recording" : "the end may be missing (the page was closed)");
+  if (rec.missingStart) info.push("the start of the recording never arrived (network problem), so it may not play; try the download in VLC");
+  else if (rec.missingChunks) info.push(`${rec.missingChunks} part${rec.missingChunks > 1 ? "s" : ""} missing (network problem): there may be gaps`);
+  const status = el("p", { class: "muted" }, el("small", {}, info.join(" · ")));
+  const dl = el("button", { class: "small", type: "button" }, "Download");
+  const holder = el("div", {}, el("p", { class: "muted" }, "Loading the recording…"));
+  body.replaceChildren(holder, el("div", { class: "row" }, dl, status));
+  if (rec.partnerAudio !== "mixed") {
+    body.append(el("p", { class: "muted" }, el("small", {}, "The partner's voice (browser voice) is not in this recording: students wear headphones and the microphone filters out the speakers, so you mostly hear the student. Read the partner's lines in the transcript; the ▶ links jump to where they were said. To record both voices, use the ElevenLabs voice or the photoreal avatar.")));
+  }
+  if (REC.sid === s.id && REC.audio) { holder.replaceChildren(REC.audio); return; }
+  REC.sid = s.id;
+  let fileName = "recording.webm";
+  REC.ready = (async () => {
+    try {
+      const res = await api(`/api/teacher/sessions/${s.id}/recording?download=1`, { raw: true });
+      fileName = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") || "")?.[1] || fileName;
+      const blob = await res.blob();
+      if (REC.sid !== s.id) return null;
+      REC.url = URL.createObjectURL(blob);
+      const a = el("audio", { controls: "", preload: "auto", style: "width:100%" });
+      a.src = REC.url;
+      REC.audio = a;
+      holder.replaceChildren(el("p", { class: "muted" }, "Preparing the player…"));
+      await fixDuration(a);
+      if (REC.sid !== s.id) return null;
+      holder.replaceChildren(a);
+      return a;
+    } catch (e) {
+      holder.replaceChildren(el("p", { class: "notice bad" }, `Could not load the recording: ${e.message}`));
+      return null;
+    }
+  })();
+  dl.addEventListener("click", async () => {
+    await REC.ready;
+    if (!REC.url) return;
+    el("a", { href: REC.url, download: fileName }).click();
+  });
+}
+
 async function playAudio(id, turn, btn) {
   btn.disabled = true;
   try {
@@ -671,7 +800,10 @@ $("usageBtn").addEventListener("click", async () => {
   t.replaceChildren(el("tr", {}, ...["Day (UTC)", "Conversations", "AI requests", "Voice characters", "Video avatar sessions"].map((h) => el("th", {}, h))));
   for (const u of r.usage) t.append(el("tr", {}, el("td", {}, u.day), el("td", {}, String(u.sessions)), el("td", {}, String(u.ai_calls)), el("td", {}, String(u.tts_chars ?? 0)), el("td", {}, String(u.avatar_sessions ?? 0))));
   if (!r.usage.length) t.append(el("tr", {}, el("td", { colspan: "5", class: "muted" }, "No usage yet.")));
-  $("storageInfo").textContent = `Recordings stored: ${r.storage.clips} (${(r.storage.bytes / 1e6).toFixed(1)} MB). Conversations and recordings older than ${r.retentionDays} days are deleted automatically every night.`;
+  const rc = r.storage.recordings || { sessions: 0, bytes: 0, backend: "d1" };
+  $("storageInfo").textContent = `Answer recordings stored: ${r.storage.clips} (${(r.storage.bytes / 1e6).toFixed(1)} MB). `
+    + `Whole-conversation recordings: ${rc.sessions} (${(rc.bytes / 1e6).toFixed(1)} MB, stored in ${rc.backend === "r2" ? "R2" : "the D1 database"}). `
+    + `Conversations and recordings older than ${r.retentionDays} days are deleted automatically every night.`;
   $("cleanDays").value = r.retentionDays;
 });
 $("usageBack").addEventListener("click", () => showMain(S.current ? "actView" : "empty"));
@@ -680,7 +812,7 @@ async function cleanup(audioOnly) {
   if (!days || !confirm(`Delete ${audioOnly ? "all recordings" : "all conversations and recordings"} older than ${days} days, in every activity?`)) return;
   try {
     const r = await api("/api/teacher/cleanup", { method: "POST", body: JSON.stringify({ days, audioOnly }) });
-    note("cleanMsg", `Deleted ${r.sessionsDeleted} conversation(s) and ${r.clipsDeleted} recording(s).`, "ok");
+    note("cleanMsg", `Deleted ${r.sessionsDeleted} conversation(s), ${r.clipsDeleted} answer recording(s) and ${r.recordingsDeleted ?? 0} whole-conversation recording(s).`, "ok");
   } catch (e) { note("cleanMsg", e.message, "bad"); }
 }
 $("cleanAudio").addEventListener("click", () => cleanup(true));

@@ -13,6 +13,13 @@ import { synthesize, listVoices } from "./tts.js";
 const HARD_MAX_TURNS = 40;          // student turns per session, whatever the activity says
 const MAX_TURN_CHARS = 800;         // one student utterance
 const MAX_AUDIO_BYTES = 700_000;    // one recorded utterance (~2.5 min of 32 kbit/s opus)
+// Whole-conversation recording (see public/recorder.js): timeslice chunks of one MediaRecorder run.
+const REC_MAX_CHUNK_R2 = 1_500_000; // one chunk when stored in R2
+const REC_MAX_CHUNK_D1 = 900_000;   // one chunk when stored in D1 (row size limit is 2 MB)
+const REC_MAX_TOTAL = 40_000_000;   // whole recording of one session
+const REC_MAX_SEQ = 9999;
+const REC_MAX_MS = 4 * 3600_000;    // positions in the recording (recAt, marks) must be within 4 h
+const REC_GRACE_MIN = 15;           // uploads accepted until time limit + this, counted from the session start
 const MAX_HELP_PER_SESSION = 30;
 const MAX_TRIES_PER_TURN = 3;       // AI attempts for the same student turn (retries after errors)
 const MAX_AVATAR_STARTS = 3;        // photoreal avatar (re)connections per session
@@ -142,6 +149,14 @@ function sanitizeProps(p) {
   return { title: str(p.title, 60), items };
 }
 
+// Hands-free turn-taking: how long a silence ends the student's turn (beginners need longer).
+const PAUSE_BY_LEVEL = { A1: 2.5, A2: 2.2, B1: 1.8, B2: 1.5, C1: 1.3 };
+function pauseSecFor(a) {
+  const def = PAUSE_BY_LEVEL[a?.level] || 1.8;
+  if (a?.pauseSec === undefined || a?.pauseSec === null || a?.pauseSec === "") return def;
+  return Math.round(num(a.pauseSec, 0.8, 6, def) * 10) / 10;
+}
+
 // Normalises an activity coming from the teacher editor. Unknown fields are dropped.
 export function sanitizeActivity(input) {
   const a = input || {};
@@ -193,6 +208,9 @@ export function sanitizeActivity(input) {
     allowTyping: !!a.allowTyping,
     allowEnglishHelp: !!a.allowEnglishHelp,
     recordAudio: !!a.recordAudio,
+    recordConversation: !!a.recordConversation,
+    turnTaking: oneOf(a.turnTaking, ["auto", "tap"], "auto"),
+    pauseSec: pauseSecFor(a),
     oneAttempt: !!a.oneAttempt,
     feedbackToStudent: oneOf(a.feedbackToStudent, ["none", "comments", "full"], "comments"),
     pronunciation: a.pronunciation !== false,
@@ -223,7 +241,8 @@ function publicActivity(code, a, env) {
     goals: a.goals,
     speechRate: a.speechRate, minTurns: a.minTurns, maxTurns: a.maxTurns, timeLimitMin: a.timeLimitMin,
     showAiText: a.showAiText, allowTyping: a.allowTyping, allowEnglishHelp: a.allowEnglishHelp,
-    recordAudio: a.recordAudio, feedbackToStudent: a.feedbackToStudent,
+    recordAudio: a.recordAudio, recordConversation: a.recordConversation, feedbackToStudent: a.feedbackToStudent,
+    turnTaking: a.turnTaking === "tap" ? "tap" : "auto", pauseSec: pauseSecFor(a),
     rehearsal: isMock(env || {}),
     rubric: a.rubric.map(({ name, max, description }) => ({ name, max, description })),
   };
@@ -630,6 +649,8 @@ async function route(req, env, ctx) {
       };
       s.transcript.push(entry);
     }
+    // Positions in the whole-conversation recording (ms since it started), if the client records.
+    if (act.recordConversation) applyRecAt(s.transcript, entry, b.recAt);
 
     const notes = [pacingNote(act, turns, elapsedMin)];
     let final = false;
@@ -762,6 +783,88 @@ async function route(req, env, ctx) {
     return json({ ok: true });
   }
 
+  // Whole-conversation recording: chunk upload, final metadata, and AI line start marks (contract in public/recorder.js).
+  if ((r = p.match(/^\/api\/sessions\/([0-9a-f-]{36})\/recording(?:\/(meta|mark|resumed))?$/)) && m === "POST") {
+    const s = await getSession(env, r[1]);
+    if (!s) return err(404, "Conversation not found.");
+    const a = await getActivity(env, s.activity_code);
+    if (!a || !a.data.recordConversation) return err(403, "Conversation recording is not enabled for this activity.", "not_enabled");
+    const elapsedMin = (Date.now() - new Date(s.started_at).getTime()) / 60000;
+    if (elapsedMin > a.data.timeLimitMin + REC_GRACE_MIN) return err(409, "This conversation is too old to add to its recording.", "too_late");
+    if (r[2] === "resumed") {
+      // The student reloaded the page and resumed: the rest of the conversation is not recorded (one run per session).
+      await env.DB.prepare("UPDATE recording_meta SET resumed = 1 WHERE session_id = ?").bind(s.id).run();
+      return json({ ok: true });
+    }
+    // One MediaRecorder run per session: the first run id wins; another run (e.g. after a reload) is refused,
+    // because its chunks would overwrite or could not be joined to the first run's.
+    const run = url.searchParams.get("run");
+    if (run !== null) {
+      if (!/^[A-Za-z0-9-]{1,40}$/.test(run)) return err(400, "Invalid recording run.");
+      await env.DB.prepare(
+        `INSERT INTO recording_meta (session_id, started_at, run_id) VALUES (?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET run_id = CASE WHEN run_id = '' THEN excluded.run_id ELSE run_id END`,
+      ).bind(s.id, Date.now(), run).run();
+      const cur = await env.DB.prepare("SELECT run_id FROM recording_meta WHERE session_id = ?").bind(s.id).first();
+      if (cur && cur.run_id !== run) return err(409, "This conversation already has a recording.", "other_run");
+    }
+    if (r[2] === "meta") {
+      const b = await body(req, 2000);
+      const mime = recMime(b.mime);
+      const partner = b.partnerAudio === "mixed" ? "mixed" : "mic-only";
+      const dur = recMs(b.durationMs);
+      // closed: sent by a beacon as the page closes; the last seconds may be missing, so not finalized.
+      const fin = b.closed ? 0 : 1;
+      await env.DB.prepare(
+        `INSERT INTO recording_meta (session_id, mime, partner_audio, started_at, duration_ms, finalized) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET mime = CASE WHEN excluded.mime != '' THEN excluded.mime ELSE mime END,
+           partner_audio = excluded.partner_audio, duration_ms = COALESCE(excluded.duration_ms, duration_ms),
+           finalized = MAX(finalized, excluded.finalized)`,
+      ).bind(s.id, mime || "", partner, Date.now(), dur ?? null, fin).run();
+      return json({ ok: true });
+    }
+    if (r[2] === "mark") {
+      const b = await body(req, 1000);
+      const ai = Number(b.ai);
+      const at = recMs(b.recStartMs);
+      if (!Number.isInteger(ai) || ai < 0 || ai > HARD_MAX_TURNS + 1 || at === undefined) return err(400, "Invalid mark.");
+      await env.DB.prepare("INSERT OR IGNORE INTO recording_meta (session_id, started_at) VALUES (?, ?)").bind(s.id, Date.now()).run();
+      await env.DB.prepare("UPDATE recording_meta SET marks = json_set(COALESCE(marks, '{}'), ?, ?) WHERE session_id = ?")
+        .bind(`$."${ai}"`, at, s.id).run();
+      return json({ ok: true });
+    }
+    // chunk upload: raw body, ?seq=N
+    const seqRaw = url.searchParams.get("seq");
+    const seq = Number(seqRaw);
+    if (seqRaw === null || !/^\d{1,5}$/.test(seqRaw) || seq > REC_MAX_SEQ) return err(400, "Invalid chunk number.");
+    const mime = recMime(req.headers.get("content-type"));
+    if (!mime) return err(415, "Unsupported audio type.");
+    const cap = env.RECORDINGS ? REC_MAX_CHUNK_R2 : REC_MAX_CHUNK_D1;
+    if (Number(req.headers.get("content-length") || 0) > cap) return err(413, "Recording chunk too large.", "chunk_too_large");
+    const buf = await req.arrayBuffer();
+    if (buf.byteLength === 0) return err(400, "Empty chunk.");
+    if (buf.byteLength > cap) return err(413, "Recording chunk too large.", "chunk_too_large");
+    // The size check and the write are one statement, so parallel uploads cannot pass the cap together.
+    // (In R2 mode the index row reserves the bytes before the object is written.)
+    const ins = await env.DB.prepare(
+      `INSERT OR REPLACE INTO recording_chunks (session_id, seq, mime, bytes, data, created_at)
+       SELECT ?, ?, ?, ?, ?, ?
+       WHERE (SELECT COALESCE(SUM(bytes), 0) FROM recording_chunks WHERE session_id = ? AND seq != ?) + ? <= ?`,
+    ).bind(s.id, seq, mime, buf.byteLength, env.RECORDINGS ? null : buf, Date.now(), s.id, seq, buf.byteLength, REC_MAX_TOTAL).run();
+    if (!ins.meta?.changes) return err(413, "This recording has reached its maximum size.", "recording_full");
+    if (env.RECORDINGS) {
+      try {
+        await env.RECORDINGS.put(recKey(s.id, seq), buf, { httpMetadata: { contentType: mime } });
+      } catch (e) {
+        await env.DB.prepare("DELETE FROM recording_chunks WHERE session_id = ? AND seq = ?").bind(s.id, seq).run();
+        throw e;
+      }
+    }
+    await env.DB.prepare("INSERT INTO recording_meta (session_id, mime, started_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET mime = CASE WHEN mime = '' THEN excluded.mime ELSE mime END")
+      .bind(s.id, mime, Date.now()).run();
+    return json({ ok: true, seq, bytes: buf.byteLength });
+  }
+
   if ((r = p.match(/^\/api\/sessions\/([0-9a-f-]{36})\/finish$/)) && m === "POST") {
     const s = await getSession(env, r[1]);
     if (!s) return err(404, "Conversation not found.");
@@ -850,6 +953,8 @@ async function route(req, env, ctx) {
 
     if (p === "/api/teacher/activities" && m === "POST") {
       const b = await body(req);
+      // New activities (and presets) record the whole conversation unless the editor says otherwise.
+      if (b && typeof b === "object" && b.recordConversation === undefined) b.recordConversation = true;
       const data = sanitizeActivity(b);
       let code;
       for (let i = 0; i < 5; i++) {
@@ -880,6 +985,7 @@ async function route(req, env, ctx) {
         return json({ code, active, activity: data });
       }
       if (m === "DELETE") {
+        await deleteRecordings(env, "SELECT id FROM sessions WHERE activity_code = ?", [code]);
         await env.DB.batch([
           env.DB.prepare("DELETE FROM audio_clips WHERE session_id IN (SELECT id FROM sessions WHERE activity_code = ?)").bind(code),
           env.DB.prepare("DELETE FROM sessions WHERE activity_code = ?").bind(code),
@@ -942,9 +1048,11 @@ async function route(req, env, ctx) {
       if (m === "GET") {
         const { results } = await env.DB.prepare("SELECT turn, mime, length(data) AS bytes FROM audio_clips WHERE session_id = ? ORDER BY turn").bind(s.id).all();
         const a = await getActivity(env, s.activity_code);
-        return json({ session: s, audio: results, rubric: a?.data.rubric || [], activity: a ? { title: a.data.title, level: a.data.level, focus: a.data.focus, recordAudio: a.data.recordAudio } : null });
+        const recording = await recordingInfo(env, s);
+        return json({ session: s, audio: results, recording, rubric: a?.data.rubric || [], activity: a ? { code: a.code, title: a.data.title, level: a.data.level, focus: a.data.focus, recordAudio: a.data.recordAudio, recordConversation: a.data.recordConversation } : null });
       }
       if (m === "DELETE") {
+        await deleteRecordings(env, "SELECT ?", [s.id]);
         await env.DB.batch([
           env.DB.prepare("DELETE FROM audio_clips WHERE session_id = ?").bind(s.id),
           env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(s.id),
@@ -984,6 +1092,12 @@ async function route(req, env, ctx) {
       return json({ evaluation: ev });
     }
 
+    if ((r = p.match(/^\/api\/teacher\/sessions\/([0-9a-f-]{36})\/recording$/)) && m === "GET") {
+      const s = await getSession(env, r[1]);
+      if (!s) return err(404, "Conversation not found.");
+      return streamRecording(env, s, url.searchParams.get("download") === "1");
+    }
+
     if ((r = p.match(/^\/api\/teacher\/sessions\/([0-9a-f-]{36})\/audio\/(\d+)$/)) && m === "GET") {
       const row = await env.DB.prepare("SELECT mime, data FROM audio_clips WHERE session_id = ? AND turn = ?")
         .bind(r[1], Number(r[2])).first();
@@ -994,6 +1108,8 @@ async function route(req, env, ctx) {
     if (p === "/api/teacher/usage" && m === "GET") {
       const { results } = await env.DB.prepare("SELECT * FROM usage_daily ORDER BY day DESC LIMIT 30").all();
       const storage = await env.DB.prepare("SELECT COUNT(*) AS clips, COALESCE(SUM(length(data)), 0) AS bytes FROM audio_clips").first();
+      const rec = await env.DB.prepare("SELECT COUNT(DISTINCT session_id) AS sessions, COUNT(*) AS chunks, COALESCE(SUM(bytes), 0) AS bytes FROM recording_chunks").first();
+      storage.recordings = { sessions: rec?.sessions || 0, chunks: rec?.chunks || 0, bytes: rec?.bytes || 0, backend: env.RECORDINGS ? "r2" : "d1" };
       return json({ usage: results, storage, retentionDays: retentionDays(env) });
     }
 
@@ -1011,16 +1127,131 @@ async function route(req, env, ctx) {
 
 const retentionDays = (env) => Math.round(num(env.RETENTION_DAYS, 1, 3650, 180));
 
+// ---------------------------------------------------------------- whole-conversation recording
+
+const recKey = (sid, seq) => `rec/${sid}/${String(seq).padStart(5, "0")}`;
+// Accepts audio/webm, audio/mp4 and audio/ogg, with optional codecs. Returns a clean MIME string or "".
+function recMime(v) {
+  const t = String(v || "").toLowerCase().replace(/\s+/g, "").slice(0, 80);
+  const mm = t.match(/^audio\/(webm|mp4|ogg)(;codecs=[a-z0-9.,"-]{1,40})?$/);
+  return mm ? `audio/${mm[1]}${mm[2] ? mm[2].replace(/"/g, "") : ""}` : "";
+}
+// A position in the recording, in ms (finite, 0..4 h), or undefined.
+function recMs(v) {
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > REC_MAX_MS) return undefined;
+  return Math.round(v);
+}
+// recAt = {studentStartMs, studentEndMs, partnerStartMs}: stored on the student entry (recStart/recEnd) and on the
+// AI line just before it (recStart = when its playback started).
+function applyRecAt(transcript, entry, recAt) {
+  if (!recAt || typeof recAt !== "object" || !entry) return;
+  const st = recMs(recAt.studentStartMs), en = recMs(recAt.studentEndMs), ps = recMs(recAt.partnerStartMs);
+  if (st !== undefined) entry.recStart = st;
+  if (en !== undefined && (st === undefined || en >= st)) entry.recEnd = en;
+  if (ps !== undefined) {
+    const i = transcript.indexOf(entry);
+    for (let j = i - 1; j >= 0; j--) {
+      if (transcript[j].role === "ai") { if (transcript[j].recStart === undefined) transcript[j].recStart = ps; break; }
+      if (transcript[j].role === "student") break;
+    }
+  }
+}
+// Summary for the teacher, and AI line marks merged into the transcript (s.transcript is modified).
+async function recordingInfo(env, s) {
+  const [meta, tot] = await Promise.all([
+    env.DB.prepare("SELECT * FROM recording_meta WHERE session_id = ?").bind(s.id).first(),
+    env.DB.prepare("SELECT COUNT(*) AS chunks, COALESCE(SUM(bytes), 0) AS bytes, MIN(mime) AS mime, MIN(seq) AS first, MAX(seq) AS last FROM recording_chunks WHERE session_id = ?").bind(s.id).first(),
+  ]);
+  let marks = {};
+  try { marks = meta?.marks ? JSON.parse(meta.marks) : {}; } catch { marks = {}; }
+  let ai = 0;
+  for (const x of s.transcript) {
+    if (x.role !== "ai") continue;
+    const mk = marks[String(ai)];
+    if (x.recStart === undefined && typeof mk === "number") x.recStart = mk;
+    ai++;
+  }
+  if (!tot?.chunks) return null;
+  return {
+    chunks: tot.chunks, bytes: tot.bytes, mime: meta?.mime || tot.mime || "audio/webm",
+    partnerAudio: meta?.partner_audio === "mixed" ? "mixed" : "mic-only",
+    durationMs: meta?.duration_ms ?? null, finalized: !!meta?.finalized, resumed: !!meta?.resumed,
+    // Chunks that never arrived (network trouble). Without the first one the file cannot be played.
+    missingChunks: Math.max(0, (tot.last ?? 0) + 1 - tot.chunks), missingStart: tot.first !== 0,
+  };
+}
+function recFileName(s, mime) {
+  const slug = String(s.student_name || "student").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "student";
+  const ext = /^audio\/mp4/.test(mime) ? "m4a" : /^audio\/ogg/.test(mime) ? "ogg" : "webm";
+  return `${s.activity_code}-${slug}-${String(s.started_at || "").slice(0, 10)}.${ext}`;
+}
+// All chunks concatenated in seq order (timeslice chunks of one MediaRecorder run form one valid file).
+async function streamRecording(env, s, download) {
+  const { results: rows } = await env.DB.prepare("SELECT seq, bytes, data IS NULL AS inR2 FROM recording_chunks WHERE session_id = ? ORDER BY seq").bind(s.id).all();
+  if (!rows.length) return err(404, "No recording for this conversation.");
+  const meta = await env.DB.prepare("SELECT mime FROM recording_meta WHERE session_id = ?").bind(s.id).first();
+  const mime = (meta?.mime || "audio/webm").split(";")[0];
+  let i = 0;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      while (i < rows.length) {
+        const row = rows[i++];
+        let bytes = null;
+        if (row.inR2) {
+          const obj = env.RECORDINGS ? await env.RECORDINGS.get(recKey(s.id, row.seq)) : null;
+          if (obj) bytes = new Uint8Array(await obj.arrayBuffer());
+        } else {
+          const d = await env.DB.prepare("SELECT data FROM recording_chunks WHERE session_id = ? AND seq = ?").bind(s.id, row.seq).first();
+          if (d?.data) bytes = new Uint8Array(d.data);
+        }
+        if (bytes && bytes.byteLength) { controller.enqueue(bytes); return; }
+      }
+      controller.close();
+    },
+  });
+  const headers = { "content-type": mime, "cache-control": "no-store" };
+  if (download) headers["content-disposition"] = `attachment; filename="${recFileName(s, mime)}"`;
+  return new Response(stream, { headers });
+}
+// Deletes the recordings (R2 objects or D1 rows, and metadata) of the sessions selected by `idSql` (one column).
+// Returns the number of sessions whose recording was deleted.
+async function deleteRecordings(env, idSql, binds = []) {
+  const { results: ids } = await env.DB.prepare(
+    `SELECT DISTINCT session_id AS id FROM (SELECT session_id FROM recording_chunks UNION SELECT session_id FROM recording_meta)
+     WHERE session_id IN (${idSql})`,
+  ).bind(...binds).all();
+  if (!ids.length) return 0;
+  for (let k = 0; k < ids.length; k += 50) {
+    const part = ids.slice(k, k + 50).map((x) => x.id);
+    const qs = part.map(() => "?").join(",");
+    if (env.RECORDINGS) {
+      const { results: keys } = await env.DB.prepare(`SELECT session_id, seq FROM recording_chunks WHERE data IS NULL AND session_id IN (${qs})`).bind(...part).all();
+      const list = keys.map((x) => recKey(x.session_id, x.seq));
+      for (let j = 0; j < list.length; j += 1000) await env.RECORDINGS.delete(list.slice(j, j + 1000));
+    }
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM recording_chunks WHERE session_id IN (${qs})`).bind(...part),
+      env.DB.prepare(`DELETE FROM recording_meta WHERE session_id IN (${qs})`).bind(...part),
+    ]);
+  }
+  return ids.length;
+}
+
 // Deletes recordings and conversations older than `days` days.
 async function cleanup(env, days, { audioOnly = false } = {}) {
   const cutoff = new Date(Date.now() - days * 86400_000).toISOString();
+  // Whole-conversation recordings of old sessions, and of sessions that no longer exist.
+  const recDeleted = await deleteRecordings(env,
+    "SELECT id FROM sessions WHERE started_at < ? UNION SELECT session_id FROM recording_meta WHERE session_id NOT IN (SELECT id FROM sessions) UNION SELECT session_id FROM recording_chunks WHERE session_id NOT IN (SELECT id FROM sessions)",
+    [cutoff]);
   const stmts = [
     env.DB.prepare("DELETE FROM audio_clips WHERE session_id IN (SELECT id FROM sessions WHERE started_at < ?)").bind(cutoff),
   ];
   if (!audioOnly) stmts.push(env.DB.prepare("DELETE FROM sessions WHERE started_at < ?").bind(cutoff));
   stmts.push(env.DB.prepare("DELETE FROM counters WHERE expires < ?").bind(Math.floor(Date.now() / 1000)));
   const res = await env.DB.batch(stmts);
-  return { ok: true, cutoff, clipsDeleted: res[0].meta?.changes ?? 0, sessionsDeleted: audioOnly ? 0 : (res[1].meta?.changes ?? 0) };
+  return { ok: true, cutoff, clipsDeleted: res[0].meta?.changes ?? 0, recordingsDeleted: recDeleted, sessionsDeleted: audioOnly ? 0 : (res[1].meta?.changes ?? 0) };
 }
 
 export default {

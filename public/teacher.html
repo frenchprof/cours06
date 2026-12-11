@@ -245,9 +245,20 @@
                       <label class="check"><input type="checkbox" id="f-oneAttempt"> One attempt per student number</label>
                     </div>
                     <div class="stack">
+                      <label class="check"><input type="checkbox" id="f-recordConversation"> Record the whole conversation (desktop browsers; students are told). The partner's voice is recorded only with the ElevenLabs voice or the photoreal avatar; with the browser voice the recording has the student only.</label>
                       <label class="check"><input type="checkbox" id="f-recordAudio"> Record students' answers so you can listen to them here (computers only; phones can't record during speech recognition)</label>
                       <label class="check"><input type="checkbox" id="f-pronunciation"> AI notes on pronunciation (cautious; check by listening)</label>
                     </div>
+                  </div>
+                  <div class="grid2">
+                    <div><label for="f-turnTaking">Turn-taking</label>
+                      <select id="f-turnTaking">
+                        <option value="auto">Hands-free: the student just speaks; a pause sends the answer</option>
+                        <option value="tap">Tap to talk: the student taps to speak and taps again to send</option>
+                      </select></div>
+                    <div><label for="f-pauseSec">Pause before sending (seconds)</label>
+                      <input id="f-pauseSec" type="number" min="0.8" max="6" step="0.1">
+                      <p class="hint">How long a silence ends the student's turn. Beginners need longer. (Hands-free only; students can also ask for more time to think.)</p></div>
                   </div>
                 </section>
 
@@ -290,6 +301,10 @@
             <div class="card">
               <div class="row"><button id="backBtn" class="small">← Back</button><h2 class="grow" id="svTitle" style="margin:0"></h2></div>
               <p class="muted" id="svMeta"></p>
+            </div>
+            <div class="card hidden" id="svRecording">
+              <h2>Full conversation recording</h2>
+              <div id="svRecBody" class="stack"></div>
             </div>
             <div class="grid2">
               <div class="card">

@@ -141,12 +141,15 @@ function withTimeout(promise, ms, message) {
  * @param {{ livekit_url: string, livekit_client_token: string, session_id: string,
  *           session_token?: string, max_session_duration?: number }} startInfo  from liveAvatarStart()
  * @param {{ onState?: (s: "connecting"|"ready"|"speaking"|"idle"|"ended"|"error", detail?: any) => void,
- *           onEvent?: (event: object) => void, timeoutMs?: number, keepAlive?: boolean }} [options]
+ *           onEvent?: (event: object) => void, onAudioTrack?: (stream: MediaStream) => void,
+ *           timeoutMs?: number, keepAlive?: boolean }} [options]
+ *   onAudioTrack: called with the avatar's remote audio as a MediaStream when it arrives (whole-conversation recorder).
  * @returns {Promise<{ speak(text: string): Promise<void>, interrupt(): void, disconnect(): Promise<void>,
- *   readonly speaking: boolean, readonly ended: boolean, readonly sessionId: string, readonly video: HTMLVideoElement }>}
+ *   readonly speaking: boolean, readonly ended: boolean, readonly sessionId: string, readonly video: HTMLVideoElement,
+ *   readonly audioStream: MediaStream|null }>}
  * @throws Error if it cannot connect within ~15 s (the caller should then fall back to the illustrated avatar).
  */
-export async function connectLiveAvatar(container, startInfo, { onState, onEvent, timeoutMs = CONNECT_TIMEOUT_MS, keepAlive = true } = {}) {
+export async function connectLiveAvatar(container, startInfo, { onState, onEvent, onAudioTrack, timeoutMs = CONNECT_TIMEOUT_MS, keepAlive = true } = {}) {
   if (!container) throw new Error("connectLiveAvatar: missing container.");
   if (!startInfo?.livekit_url || !startInfo?.livekit_client_token) {
     throw new Error("The photoreal avatar session is missing its connection details.");
@@ -160,6 +163,8 @@ export async function connectLiveAvatar(container, startInfo, { onState, onEvent
   let connectPhase = true; // true until connectLiveAvatar() has returned (or thrown)
   let room = null;
   let keepAliveTimer = null;
+  // The partner's remote audio as a MediaStream (for the whole-conversation recorder); null until it arrives.
+  let audioStream = null;
   const pending = []; // speak requests waiting for avatar.speak_ended: { id, resolve, reject, timer, text }
   const setState = (s, detail) => { if (state === s && s !== "error") return; state = s; emit(s, detail); };
 
@@ -291,6 +296,12 @@ export async function connectLiveAvatar(container, startInfo, { onState, onEvent
       if (track.kind === Track.Kind.Video || track.kind === Track.Kind.Audio) {
         track.attach(video);
         if (track.kind === Track.Kind.Video) { haveVideo = true; resolveVideo(); }
+        if (track.kind === Track.Kind.Audio && track.mediaStreamTrack && typeof MediaStream === "function") {
+          try {
+            audioStream = new MediaStream([track.mediaStreamTrack]);
+            onAudioTrack?.(audioStream);
+          } catch (e) { console.error(e); }
+        }
       }
     });
     room.on(RoomEvent.TrackUnsubscribed, (track) => { try { track.detach(video); } catch { /* ignore */ } });
@@ -368,6 +379,8 @@ export async function connectLiveAvatar(container, startInfo, { onState, onEvent
     get speaking() { return pending.length > 0; },
     get ended() { return ended; },
     get video() { return video; },
+    /** The avatar's remote audio (MediaStream), or null before it arrives. Also passed to options.onAudioTrack. */
+    get audioStream() { return audioStream; },
 
     /** Makes the avatar say `text` verbatim. Resolves when it has finished (or after a timeout). */
     async speak(text) {

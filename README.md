@@ -42,9 +42,10 @@ The whole interface, for students and for the teacher, is in English. The conver
 
 - CEFR level, scenario and roles
 - Minimum and maximum turns, time limit and speech rate
+- Turn-taking: **hands-free** (default: the microphone turns on by itself when the character stops speaking, and the answer is sent when the student pauses; the pause length is set per level and adjustable) or tap-to-talk
 - Corrections: none, implicit recasts, or explicit
 - Whether the character's lines are shown as subtitles: always, on request, or never
-- English help button, typing fallback, audio recording, and one attempt per student
+- English help button, typing fallback, audio recording of each answer, **recording of the whole conversation**, and one attempt per student
 
 **The marking**
 
@@ -107,6 +108,7 @@ npm install
 npx wrangler login                       # opens the browser to authorise Cloudflare
 npx wrangler d1 create oral-fle          # prints a database_id: paste it into wrangler.toml
 npm run db:init:remote                   # creates the tables
+npx wrangler r2 bucket create oral-fle-recordings   # storage for whole-conversation recordings (see below)
 npx wrangler secret put ANTHROPIC_API_KEY    # paste your Anthropic key when asked
 npx wrangler secret put TEACHER_PASSWORD     # choose a long teacher password
 npm run deploy                           # prints your site address, e.g. https://oral-fle.<you>.workers.dev
@@ -126,6 +128,18 @@ BASE=https://oral-fle.<you>.workers.dev TEACHER_PASSWORD=yourpassword npm run te
 ```
 
 This plays two scripted conversations: an A1 café, and a B2 debate that includes an attempt to cheat the grader. For each reply it prints the text, the facial expression and the response time. It then prints the focus report and the proposed marks, and deletes its test activity.
+
+### Whole-conversation recordings (R2 or D1)
+
+Activities can record the **whole conversation** as one audio file (student and partner), which you can play, seek and download from the conversation's review page. Lines of the transcript show **▶ 2:31** links that jump to that moment. It is on for new activities and off for activities created before this feature; change it with **Record the whole conversation** in an activity's settings.
+
+- **Where the audio goes.** With the `[[r2_buckets]]` block in `wrangler.toml` (binding `RECORDINGS`, bucket `oral-fle-recordings`), recordings are stored in Cloudflare R2. R2 must be enabled once in the Cloudflare dashboard (*R2 Object Storage*; the free tier is 10 GB, which is roughly 900 hours of recordings at 24 kbit/s), then create the bucket with the command above.
+- **Without R2:** delete the `[[r2_buckets]]` block from `wrangler.toml`. Recordings are then stored in the D1 database instead (fine for a few classes: a free-plan D1 database holds 500 MB, about 45 hours of recordings). If you add R2 later, recordings already in D1 stay playable.
+- **Size:** about 11 MB per hour of conversation; a recording is capped at 40 MB.
+- **Which students are recorded:** computers (Chrome, Edge, Safari on macOS). Phones cannot record while speech recognition listens, so their conversations have a transcript but no recording (the student is told on the start screen).
+- **Students are told.** The start screen says "The whole conversation is recorded so your teacher can listen to it.", and a red **● Recording** badge shows during the conversation.
+- **Reloading the page:** a conversation has one recording. If the student reloads the page and resumes, recording does not restart (a second recording could not be joined to the first); you hear the conversation up to the reload, the review page says so, and the transcript covers the rest. Closing the tab can lose the last few seconds.
+- **The partner's voice:** with realistic voices (ElevenLabs) and the photoreal avatar, the partner's audio is mixed into the file. With the browser's voice, it cannot be captured directly, so in practice the recording holds the student only: students are told to wear headphones, and the microphone's echo cancellation removes the speakers anyway. The transcript still shows the partner's lines in sync. Choose the ElevenLabs voice or the photoreal avatar if you need both voices in the file.
 
 ### Optional: realistic voices (ElevenLabs)
 
@@ -183,7 +197,9 @@ npm install
 printf 'TEACHER_PASSWORD=prof-test\nMOCK_AI=1\n' > .dev.vars
 npm run db:init
 npm run dev                         # http://localhost:8787 and /teacher.html
-npm test                            # Playwright end-to-end test (needs `playwright` installed)
+npm test                            # Playwright end-to-end test (needs `playwright` installed): hands-free turns,
+                                    #   whole-conversation recording (fake mic) and the teacher's player, phones, tap mode
+node test/recording.mjs             # whole-conversation recording: API, storage, deletion, and the browser recorder
 ```
 
 `/avatar-gallery.html` shows every illustrated character, scene and expression.
@@ -198,8 +214,9 @@ npm test                            # Playwright end-to-end test (needs `playwri
 - **The text of the conversation** is sent to Anthropic to generate replies and the report. It includes the student's name, their student number if you ask for it, and what was said.
 - **The character's lines** also go to ElevenLabs (voice) and HeyGen LiveAvatar (video) if you use them.
 - **Storage:** conversations are stored in your Cloudflare D1 database, with audio clips if recording is on.
-  - They are deleted automatically after `RETENTION_DAYS` (180 by default).
-  - You can also delete a conversation, an activity or old data from *Usage & data* in the dashboard.
+  - Whole-conversation recordings are stored in your R2 bucket (or in D1 without one). Students are told on the brief screen that the conversation is recorded; uploads are accepted only during the conversation (its time limit plus 15 minutes), and only you can listen to or download them, with the teacher password.
+  - They are deleted automatically after `RETENTION_DAYS` (180 by default), recordings included.
+  - You can also delete a conversation, an activity or old data from *Usage & data* in the dashboard (*Delete recordings only* also removes whole-conversation recordings). Deleting a conversation or an activity deletes its recordings.
 - Check NUS rules on using external AI services with student data before collecting student numbers.
 
 ## Good to know (limits)

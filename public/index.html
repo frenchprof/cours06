@@ -76,7 +76,8 @@
         <h2>Before you start</h2>
         <ul class="tight muted">
           <li>Find a quiet place. Headphones work best.</li>
-          <li>Tap the microphone to speak, tap again to send. On a computer you can also press <span class="kbd">Space</span>.</li>
+          <li id="bHowTo">Tap the microphone to speak, tap again to send. On a computer you can also press <span class="kbd">Space</span>.</li>
+          <li id="bRecNote" class="hidden"><strong>The whole conversation is recorded so your teacher can listen to it.</strong></li>
           <li>Don't worry about mistakes — keep talking! Use “Repeat” or “Slower” if you didn't understand.</li>
           <li>Privacy: your speech is turned into text by your browser's speech service (Google for Chrome/Edge/Android, Apple for Safari) and the text is sent to the AI (Anthropic)<span id="bVoiceNote"></span>. Your teacher sees the transcript<span id="bAudioNote"></span> and the AI's suggested feedback.</li>
         </ul>
@@ -97,7 +98,7 @@
           </div>
           <div class="persona-tag" id="convoPersona"></div>
           <div class="subtitle hidden" id="subtitle" aria-live="polite"></div>
-          <div class="stage-meter"><span id="cTimer">0:00</span> · <span id="cTurns"></span></div>
+          <div class="stage-meter"><span id="cRec" class="rec-badge hidden" title="The whole conversation is being recorded for your teacher"><span class="rec-dot" aria-hidden="true">●</span> Recording</span><span id="cTimer">0:00</span> · <span id="cTurns"></span></div>
         </div>
 
         <div class="card side">
@@ -119,9 +120,16 @@
             <button id="slowerBtn" class="small">🐢 Slower</button>
           </div>
           <div class="micwrap">
-            <button class="mic" id="micBtn" aria-label="Speak">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a.75.75 0 0 1 1.5 0A7.5 7.5 0 0 1 12.75 19v2.25a.75.75 0 0 1-1.5 0V19A7.5 7.5 0 0 1 4.5 11.5a.75.75 0 0 1 1.5 0 6 6 0 0 0 12 0Z"/></svg>
-            </button>
+            <div class="mic-ring" id="micRing">
+              <button class="mic" id="micBtn" aria-label="Speak">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a.75.75 0 0 1 1.5 0A7.5 7.5 0 0 1 12.75 19v2.25a.75.75 0 0 1-1.5 0V19A7.5 7.5 0 0 1 4.5 11.5a.75.75 0 0 1 1.5 0 6 6 0 0 0 12 0Z"/></svg>
+              </button>
+            </div>
+            <div class="mic-label" id="micLabel" aria-live="polite"></div>
+            <div class="auto-controls hidden" id="autoControls">
+              <button id="pauseBtn" class="small">⏸ Pause</button>
+              <button id="moreTimeBtn" class="small toggle" aria-pressed="false" title="More time to think: wait longer before sending your answer">🕰 More time</button>
+            </div>
             <button id="cancelBtn" class="small hidden">Cancel &amp; retry</button>
           </div>
           <div class="toolbar right">

@@ -142,6 +142,10 @@ ul.tight { margin: 0; padding-left: 1.2em; }
 .stage-live { position: absolute; inset: 0; z-index: 5; background: #000; }
 .persona-tag { padding: 8px 14px; font-weight: 600; font-size: .95rem; border-top: 1px solid var(--line); }
 .stage-meter { position: absolute; top: 10px; right: 10px; z-index: 6; background: rgba(0,0,0,.55); color: #fff; padding: 3px 10px; border-radius: 999px; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.rec-badge { color: #ff8a80; font-weight: 600; margin-right: .6em; }
+.rec-dot { animation: recblink 1.6s infinite; }
+@keyframes recblink { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
 .subtitle { position: absolute; left: 50%; transform: translateX(-50%); bottom: 54px; z-index: 6; max-width: 92%; background: rgba(0,0,0,.72); color: #fff; padding: 6px 12px; border-radius: 10px; font-size: 1.02rem; text-align: center; }
 .side { display: flex; flex-direction: column; max-height: min(72vh, 640px); }
 .side .transcript { max-height: none; flex: 1; margin: 8px 0 0; }
@@ -178,3 +182,37 @@ details summary { cursor: pointer; font-weight: 600; }
 .save-bar { position: sticky; bottom: 0; background: var(--card); padding: 10px 0; border-top: 1px solid var(--line); }
 .event-line { text-align: center; }
 .pill.warn { background: color-mix(in srgb, var(--warn) 15%, var(--card)); color: var(--warn); margin-left: 6px; }
+
+/* ---------- hands-free turn-taking ---------- */
+.mic-ring { --p: 0; position: relative; border-radius: 50%; padding: 6px; display: grid; place-items: center; }
+.mic-ring.counting { background: conic-gradient(var(--ok) calc(var(--p) * 360deg), color-mix(in srgb, var(--ok) 18%, transparent) 0); }
+.mic-ring.counting .mic { animation: none; background: var(--ok); }
+.mic-label { min-height: 1.3em; font-size: .9rem; font-weight: 600; color: var(--muted); text-align: center; }
+.mic-label.sending { color: var(--ok); }
+/* Pause | mic | More time on one line, the label and "Cancel" below, so the controls stay compact. */
+.micwrap { display: grid; grid-template-columns: 1fr auto 1fr; grid-template-areas: "pause ring more" "label label label" "cancel cancel cancel"; column-gap: 10px; row-gap: 4px; align-items: center; justify-items: center; }
+.micwrap .mic-ring { grid-area: ring; }
+.micwrap .mic-label { grid-area: label; }
+.micwrap #cancelBtn { grid-area: cancel; }
+.auto-controls { display: contents; }
+#pauseBtn { grid-area: pause; justify-self: end; }
+#moreTimeBtn { grid-area: more; justify-self: start; }
+.controls { z-index: 8; }
+/* Phones and narrow windows: the controls sit right under the partner (not floating over it);
+   the transcript follows. */
+@media (max-width: 860px) {
+  #convo { display: flex; flex-direction: column; }
+  #convo .convo-layout { display: contents; }
+  #convo .stage-card { order: 1; }
+  #convo .controls { order: 2; position: static; border-top: 1px solid var(--line); }
+  #convo .side { order: 3; }
+}
+@media (max-width: 640px) {
+  .control-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 8px; }
+  .control-row .micwrap { flex: 1 0 100%; order: -1; }
+  .controls .live { min-height: 1.6em; }
+  .controls .status { margin: 2px 0; }
+  .micwrap { margin-top: 4px; }
+}
+button.toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.mic.paused { background: var(--card); color: var(--accent); border: 2px solid var(--accent); }
