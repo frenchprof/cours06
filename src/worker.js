@@ -224,6 +224,7 @@ function publicActivity(code, a, env) {
     speechRate: a.speechRate, minTurns: a.minTurns, maxTurns: a.maxTurns, timeLimitMin: a.timeLimitMin,
     showAiText: a.showAiText, allowTyping: a.allowTyping, allowEnglishHelp: a.allowEnglishHelp,
     recordAudio: a.recordAudio, feedbackToStudent: a.feedbackToStudent,
+    rehearsal: isMock(env || {}),
     rubric: a.rubric.map(({ name, max, description }) => ({ name, max, description })),
   };
 }

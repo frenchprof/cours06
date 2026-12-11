@@ -78,7 +78,7 @@ async function start(check) {
   $("logoutBtn").classList.remove("hidden");
   $("usageBtn").classList.remove("hidden");
   S.features = check.features || {};
-  $("modeBadge").textContent = check.mock ? "Test mode (no AI)" : (check.anthropicKey ? "" : "⚠ Anthropic API key missing");
+  $("modeBadge").textContent = check.mock ? "⚠ Rehearsal mode: AI switched off (MOCK_AI=1), replies are canned" : (check.anthropicKey ? "" : "⚠ Anthropic API key missing");
   const p = await api("/api/teacher/presets");
   S.presets = p.presets; S.levels = p.levels; S.formats = p.formats; S.catalog = p.catalog;
   setupEditor();

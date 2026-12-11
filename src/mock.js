@@ -1,29 +1,45 @@
 // Deterministic stand-in for Claude, used when MOCK_AI=1 (local testing,
 // classroom rehearsals without spending API credits).
 
-const LINES = [
-  "D'accord ! Et qu'est-ce que tu aimes faire le week-end ?",
-  "Ah, c'est intéressant. Tu peux m'en dire un peu plus ?",
-  "Je comprends. Pourquoi est-ce que tu penses ça ?",
-  "Très bien. Et avec qui est-ce que tu fais ça d'habitude ?",
-  "Hmm, je ne suis pas sûr d'être d'accord. Tu as un exemple ?",
-  "Ah oui ? Et c'était comment ?",
-];
+import { registerFor } from "./prompts.js";
 
+// Follow-up questions, in tu and vous forms.
+const FOLLOW = {
+  vous: [
+    "Et vous pouvez m'en dire un peu plus ?",
+    "D'accord. Et pourquoi ?",
+    "Très bien. Et ensuite ?",
+    "Ah oui ? Vous avez un exemple ?",
+    "Je vois. Et qu'est-ce que vous en pensez ?",
+  ],
+  tu: [
+    "Et tu peux m'en dire un peu plus ?",
+    "D'accord. Et pourquoi ?",
+    "Très bien. Et ensuite ?",
+    "Ah oui ? Tu as un exemple ?",
+    "Je vois. Et qu'est-ce que tu en penses ?",
+  ],
+};
+
+// Rehearsal replies repeat what the speech recogniser heard, so the teacher can check
+// microphones and recognition without paying for the AI. They do not understand anything.
 export function mockReply(activity, transcript, note) {
+  const tu = registerFor(activity);
   const n = transcript.filter((m) => m.role === "student").length;
-  if (n === 0) return "[smile] Bonjour ! On commence ? Présente-toi, s'il te plaît.";
+  if (n === 0) return `[smile] ${activity.openingLine || (tu === "tu" ? "Salut ! Comment ça va ?" : "Bonjour ! Comment allez-vous ?")}`;
   const last = transcript[transcript.length - 1];
   if (last && last.role === "student" && !last.text.trim()) {
-    return "[concerned] Pardon, je n'ai pas bien compris. Tu peux répéter ?";
+    return `[concerned] Pardon, je n'ai pas bien compris. ${tu === "tu" ? "Tu peux" : "Vous pouvez"} répéter ?`;
   }
-  if (note && /last turn/i.test(note)) return "[smile] Merci beaucoup pour cette conversation. Au revoir et bonne journée ! [FIN]";
-  if (note && /Do not end the conversation yet: the student has not spoken enough/.test(note)) return "[smile] Avant de partir, dis-moi : qu'est-ce que tu fais ce week-end ?";
-  if (last && /au revoir/i.test(last.text) && n >= (activity.minTurns || 0)) {
-    return "[smile] Au revoir, à bientôt ! [FIN]";
+  if (note && /last turn/i.test(note)) return "[smile] Merci beaucoup. Au revoir et bonne journée ! [FIN]";
+  if (note && /Do not end the conversation yet: the student has not spoken enough/.test(note)) {
+    return `[smile] Avant de partir, ${tu === "tu" ? "dis-moi" : "dites-moi"} encore une chose.`;
   }
-  const tags = ["smile", "surprised", "neutral", "smile", "skeptical", "surprised"];
-  return `[${tags[(n - 1) % tags.length]}] ${LINES[(n - 1) % LINES.length]}`;
+  if (last && /au revoir/i.test(last.text) && n >= (activity.minTurns || 0)) return "[smile] Au revoir, à bientôt ! [FIN]";
+  const heard = (last?.text || "").trim().replace(/\s+/g, " ").slice(0, 120);
+  const tags = ["smile", "surprised", "neutral", "smile", "skeptical"];
+  const q = FOLLOW[tu][(n - 1) % FOLLOW[tu].length];
+  return `[${tags[(n - 1) % tags.length]}] J'ai entendu : « ${heard} ». ${q}`;
 }
 
 export function mockHelp(kind, line) {

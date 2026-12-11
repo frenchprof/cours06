@@ -162,6 +162,7 @@ function personaLine(a) {
 function chip(text, title, cls = "") { return el("span", { class: `chip ${cls}`, title: title || "" }, text); }
 
 async function renderBrief(a) {
+  $("rehearsalBanner").classList.toggle("hidden", !a.rehearsal);
   $("topActivity").textContent = a.title;
   $("bLevel").textContent = LEVEL_TXT[a.level] || a.level;
   $("bFormat").textContent = a.formatLabel || "";
